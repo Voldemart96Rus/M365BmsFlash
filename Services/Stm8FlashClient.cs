@@ -77,36 +77,212 @@ public sealed class Stm8FlashClient
         return Path.Combine(baseDir, "Firmware");
     }
 
-    public Task<Stm8FlashResult> ReadFlashAsync(string outHexPath, CancellationToken ct = default) =>
-        RunAsync(["-s", "flash", "-r", outHexPath], ct);
+    public const int FlashSizeBytes = 0x8000; // 32 KB PROGRAM MEMORY
+    public const int EepromSizeBytes = 0x400; // 1 KB DATA MEMORY (STM8L151K6)
 
-    public Task<Stm8FlashResult> WriteFlashAsync(string hexPath, CancellationToken ct = default) =>
-        RunAsync(["-s", "flash", "-w", hexPath], ct);
+    public async Task<Stm8FlashResult> ReadFlashAsync(string outHexPath, CancellationToken ct = default)
+    {
+        var r = await RunWithSwimRetryAsync(
+            ["-s", "flash", "-b", FlashSizeBytes.ToString(), "-r", outHexPath], ct).ConfigureAwait(false);
+        if (r.Ok && File.Exists(outHexPath))
+            ProgramMemory.RewriteAsFull(outHexPath);
+        return r;
+    }
 
-    public Task<Stm8FlashResult> VerifyFlashAsync(string hexPath, CancellationToken ct = default) =>
-        RunAsync(["-s", "flash", "-v", hexPath], ct);
+    public async Task<Stm8FlashResult> WriteFlashAsync(string hexPath, CancellationToken ct = default)
+    {
+        var full = ProgramMemory.MaterializeFullTemp(hexPath);
+        try
+        {
+            return await RunWithSwimRetryAsync(["-s", "flash", "-w", full], ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { if (File.Exists(full)) File.Delete(full); } catch { /* ignore */ }
+        }
+    }
 
-    public Task<Stm8FlashResult> ReadEepromAsync(string outHexPath, CancellationToken ct = default) =>
-        RunAsync(["-s", "eeprom", "-r", outHexPath], ct);
+    public async Task<Stm8FlashResult> VerifyFlashAsync(string hexPath, CancellationToken ct = default)
+    {
+        var full = ProgramMemory.MaterializeFullTemp(hexPath);
+        try
+        {
+            return await RunWithSwimRetryAsync(["-s", "flash", "-v", full], ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { if (File.Exists(full)) File.Delete(full); } catch { /* ignore */ }
+        }
+    }
 
-    public Task<Stm8FlashResult> WriteEepromAsync(string hexPath, CancellationToken ct = default) =>
-        RunAsync(["-s", "eeprom", "-w", hexPath], ct);
+    public async Task<Stm8FlashResult> ReadEepromAsync(string outHexPath, CancellationToken ct = default)
+    {
+        var r = await RunWithSwimRetryAsync(
+            ["-s", "eeprom", "-b", EepromSizeBytes.ToString(), "-r", outHexPath], ct).ConfigureAwait(false);
+        if (r.Ok && File.Exists(outHexPath))
+            DataMemory.RewriteAsFull(outHexPath);
+        return r;
+    }
+
+    public async Task<Stm8FlashResult> WriteEepromAsync(string hexPath, CancellationToken ct = default)
+    {
+        try
+        {
+            return await WriteEepromImageAsync(IntelHexFile.Load(hexPath), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Stm8FlashResult.Fail("Не разобрать HEX EEPROM: " + ex.Message);
+        }
+    }
+
+    /// <summary>Пишет только DATA MEMORY (вырезает 0x1000… из fulldump при необходимости).</summary>
+    public async Task<Stm8FlashResult> WriteEepromImageAsync(IntelHexFile source, CancellationToken ct = default)
+    {
+        if (!DataMemory.HasEepromPayload(source))
+        {
+            return Stm8FlashResult.Fail(
+                "В этом HEX нет DATA MEMORY (0x1000…0x13FF).\n" +
+                "Нужен EEPROM HEX / fulldump с EEPROM в редакторе, " +
+                "или «Инициализировать EEPROM».");
+        }
+
+        var tmp = Path.Combine(Path.GetTempPath(), $"m365_eeprom_wr_{Guid.NewGuid():N}.hex");
+        try
+        {
+            // stm8flash ihex_read принимает ТОЛЬКО адреса в диапазоне eeprom — flash в файле ломает запись
+            DataMemory.ToFullImage(source).Save(tmp);
+            return await RunWithSwimRetryAsync(["-s", "eeprom", "-w", tmp], ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+        }
+    }
+
+    public async Task<Stm8FlashResult> VerifyEepromAsync(string hexPath, CancellationToken ct = default)
+    {
+        try
+        {
+            return await VerifyEepromImageAsync(IntelHexFile.Load(hexPath), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Stm8FlashResult.Fail("Не разобрать HEX EEPROM: " + ex.Message);
+        }
+    }
+
+    public async Task<Stm8FlashResult> VerifyEepromImageAsync(IntelHexFile source, CancellationToken ct = default)
+    {
+        if (!DataMemory.HasEepromPayload(source))
+        {
+            return Stm8FlashResult.Fail(
+                "В этом HEX нет DATA MEMORY (0x1000…0x13FF) для verify.");
+        }
+
+        var tmp = Path.Combine(Path.GetTempPath(), $"m365_eeprom_v_{Guid.NewGuid():N}.hex");
+        try
+        {
+            DataMemory.ToFullImage(source).Save(tmp);
+            return await RunWithSwimRetryAsync(["-s", "eeprom", "-v", tmp], ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+        }
+    }
 
     public Task<Stm8FlashResult> ReadOptAsync(string outPath, CancellationToken ct = default) =>
-        RunAsync(["-s", "opt", "-r", outPath], ct);
+        RunWithSwimRetryAsync(["-s", "opt", "-r", outPath], ct);
 
     public Task<Stm8FlashResult> WriteOptAsync(string hexPath, CancellationToken ct = default) =>
-        RunAsync(["-s", "opt", "-w", hexPath], ct);
+        RunWithSwimRetryAsync(["-s", "opt", "-w", hexPath], ct);
 
     /// <summary>stm8flash -u : reset option bytes / remove write protection (mass erase side-effect).</summary>
     public Task<Stm8FlashResult> UnlockAsync(CancellationToken ct = default) =>
-        RunAsync(["-u"], ct);
+        RunWithSwimRetryAsync(["-u"], ct);
 
+    /// <summary>
+    /// Повтор при сбое SWIM: пока MCU крутит прошивку, первый заход часто только сбрасывает чип.
+    /// ROP/protected не ретраим.
+    /// </summary>
+    public async Task<Stm8FlashResult> RunWithSwimRetryAsync(
+        IReadOnlyList<string> extraArgs,
+        CancellationToken ct = default,
+        int maxAttempts = 3)
+    {
+        Stm8FlashResult? last = null;
+        var log = new StringBuilder();
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            if (attempt > 1)
+                await Task.Delay(450, ct).ConfigureAwait(false);
+
+            last = await RunAsync(extraArgs, ct).ConfigureAwait(false);
+            log.AppendLine($"--- SWIM попытка {attempt}/{maxAttempts} (exit {last.ExitCode}) ---");
+            if (!string.IsNullOrWhiteSpace(last.Output))
+                log.AppendLine(TrimOutput(last.Output));
+
+            if (last.LooksProtected)
+                return last;
+            if (last.Ok)
+            {
+                if (attempt == 1)
+                    return last;
+                return new Stm8FlashResult(
+                    true,
+                    last.ExitCode,
+                    $"OK со попытки {attempt}/{maxAttempts}\n" + last.Output,
+                    false);
+            }
+        }
+
+        return new Stm8FlashResult(
+            false,
+            last?.ExitCode ?? -1,
+            "Нет связи / ошибка после нескольких попыток SWIM.\n" + log,
+            last?.LooksProtected ?? false);
+    }
+
+    /// <summary>
+    /// Читает option bytes / пробует flash.
+    /// Пока MCU крутит прошивку, первый вход в SWIM часто падает — делаем несколько попыток
+    /// (первая обычно сбрасывает чип по NRST, следующая уже видит остановленный MCU).
+    /// </summary>
     public async Task<(ChipStatus Status, byte? RopByte, string Detail)> ProbeStatusAsync(CancellationToken ct = default)
     {
         if (!ToolExists)
             return (ChipStatus.NoLink, null, $"Не найден stm8flash.exe в {_workDir}");
 
+        const int maxAttempts = 3;
+        var log = new StringBuilder();
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            if (attempt > 1)
+                await Task.Delay(450, ct).ConfigureAwait(false);
+
+            var (status, rop, detail) = await ProbeStatusOnceAsync(ct).ConfigureAwait(false);
+            log.AppendLine($"--- попытка {attempt}/{maxAttempts} ---");
+            log.AppendLine(detail);
+
+            if (status != ChipStatus.NoLink)
+            {
+                var prefix = attempt > 1
+                    ? $"Связь со SWIM со 2-й+ попытки (MCU был под прошивкой — нужен сброс NRST).\nПопытка {attempt}/{maxAttempts}.\n"
+                    : $"Попытка {attempt}/{maxAttempts}.\n";
+                return (status, rop, prefix + detail);
+            }
+        }
+
+        return (ChipStatus.NoLink, null,
+            "Нет связи со ST-Link / BMS после нескольких попыток входа в SWIM.\n" +
+            "Проверьте: 3.3V, SWIM, GND, RST; драйвер ST-Link; питание BMS.\n" +
+            "Если диод моргал — MCU работал; первый запрос мог только сбросить чип — нажмите «Статус» ещё раз.\n\n" +
+            TrimOutput(log.ToString()));
+    }
+
+    private async Task<(ChipStatus Status, byte? RopByte, string Detail)> ProbeStatusOnceAsync(CancellationToken ct)
+    {
         var optPath = Path.Combine(Path.GetTempPath(), $"m365_opt_{Guid.NewGuid():N}.bin");
         try
         {
@@ -116,7 +292,6 @@ public sealed class Stm8FlashClient
 
             if (!opt.Ok)
             {
-                // fallback: try tiny flash read
                 var flashPath = Path.Combine(Path.GetTempPath(), $"m365_flash_probe_{Guid.NewGuid():N}.bin");
                 try
                 {
@@ -124,7 +299,7 @@ public sealed class Stm8FlashClient
                     if (flash.LooksProtected || ContainsProtected(flash.Output))
                         return (ChipStatus.Protected, null, "Чип закрыт (ROP).\n" + TrimOutput(flash.Output));
                     if (!flash.Ok)
-                        return (ChipStatus.NoLink, null, "Нет связи со ST-Link / BMS.\n" + TrimOutput(flash.Output));
+                        return (ChipStatus.NoLink, null, "Нет связи.\n" + TrimOutput(flash.Output));
                     return (ChipStatus.Open, OptionBytes.RopOff, "Связь есть, flash читается (opt не прочитан).\n" + TrimOutput(flash.Output));
                 }
                 finally

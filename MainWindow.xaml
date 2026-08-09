@@ -5,7 +5,8 @@
         Height="780" Width="1180"
         MinHeight="600" MinWidth="980"
         Background="#F3F4F6"
-        WindowStartupLocation="CenterScreen">
+        WindowStartupLocation="CenterScreen"
+        Icon="pack://application:,,,/Assets/app.ico">
     <DockPanel Margin="12">
         <StatusBar DockPanel.Dock="Bottom" Background="Transparent" Margin="0,8,0,0">
             <StatusBarItem>
@@ -28,8 +29,20 @@
                 <Button Content="Статус" Padding="14,6" Margin="0,0,8,6" Click="Status_Click" FontWeight="SemiBold" />
                 <TextBlock x:Name="StatusBadge" Text="—" VerticalAlignment="Center" Margin="0,0,12,6"
                            FontWeight="SemiBold" Foreground="#6B7280" />
-                <Button Content="Drivers…" Padding="12,6" Margin="0,0,0,6" Click="OpenDrivers_Click" />
+                <Button Content="Drivers…" Padding="12,6" Margin="0,0,8,6" Click="OpenDrivers_Click" />
+                <Button Content="Docs (PDF)…" Padding="12,6" Margin="0,0,0,6" Click="OpenDocs_Click" />
             </WrapPanel>
+        </Border>
+
+        <Border DockPanel.Dock="Top" x:Name="GlobalSummaryBorder" Background="#EEF2FF" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="Сводка" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,6" Foreground="#1E3A8A" />
+                <TextBlock x:Name="GlobalRopText" Text="ROP: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
+                <TextBlock x:Name="GlobalSnText" Text="SN: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
+                <TextBlock x:Name="GlobalUidText" Text="UID: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
+                <TextBlock x:Name="GlobalEepromText" Text="EEPROM: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
+                <TextBlock x:Name="GlobalFlashText" Text="Flash: —" Foreground="#1E3A8A" />
+            </StackPanel>
         </Border>
 
         <TabControl x:Name="MainTabs">
@@ -38,11 +51,11 @@
                 <ScrollViewer Margin="8" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Foreground="#374151"
-                                   Text="Прошивка через ST-Link (SWIM). Сначала фото площадок, затем пошаговые этапы 1…7 и пояснение про AA AA / ошибки 21–23." />
+                                   Text="Прошивка через ST-Link (SWIM). Все HEX открываются только в «3. Редактор». Ниже: подключение, файлы/FULL, этапы прошивки и AA AA." />
 
                         <Border Background="#FEF3C7" CornerRadius="8" Padding="12" Margin="0,0,0,10">
                             <TextBlock TextWrapping="Wrap" Foreground="#92400E"
-                                       Text="Слева направо (у RSE1): 3.3V · SWIM · GND · RST. Для прошивки — все 4. Если только питаете плату под UART (M365BmsLive) — лишь 3.3V и GND; RST/SWIM не цепляйте. Снятие ROP стирает flash и EEPROM." />
+                                       Text="Слева направо (у RSE1): 3.3V · SWIM · GND · RST. Для прошивки — все 4 (RST обязателен: вход в SWIM через сброс). Если только питаете плату под UART (M365BmsLive) — лишь 3.3V и GND; RST/SWIM не цепляйте. Пока BMS «живая» (мигает LED), первый «Статус» может только сбросить MCU — приложение повторит вход в SWIM само. Снятие ROP стирает flash и EEPROM." />
                         </Border>
 
                         <Border Background="White" CornerRadius="8" Padding="10" Margin="0,0,0,10">
@@ -55,37 +68,68 @@
                             </StackPanel>
                         </Border>
 
+                        <Border Background="#ECFDF5" CornerRadius="8" Padding="14" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Файлы, редактор и FULL" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,10" Foreground="#065F46" />
+                                <TextBlock TextWrapping="Wrap" Foreground="#065F46" LineHeight="22">
+                                    <Run FontWeight="SemiBold" Text="Где загружать HEX" />
+                                    <LineBreak />
+                                    <Run Text="Только вкладка «3. Редактор» → «Открыть HEX…» (FLASH, EEPROM или FULL). На «1. FLASH» и «2. EEPROM» своих «Обзор…» нет — смотрите баннер «загружен / не загружен»." />
+                                    <LineBreak /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Пресеты прошивки" />
+                                    <LineBreak />
+                                    <Run Text="«1. FLASH» → пресет 1.2.6 / 1.2.8 / 1.1.5 — сразу открывается в редакторе (только FLASH). Потом «Прошить FLASH» / «Verify» берут буфер редактора." />
+                                    <LineBreak /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Считать с чипа" />
+                                    <LineBreak />
+                                    <Run Text="• «Считать FLASH» — в редактор только PROGRAM MEMORY (статус: только FLASH)." />
+                                    <LineBreak />
+                                    <Run Text="• «Считать EEPROM» — если FLASH уже в буфере, склеивается FULL; иначе только EEPROM. Сохраняйте кнопками в редакторе: FLASH / EEPROM / FULL." />
+                                    <LineBreak /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Как получить FULL (flash + EEPROM)" />
+                                    <LineBreak />
+                                    <Run Text="1) «1. FLASH» → «Считать FLASH»" />
+                                    <LineBreak />
+                                    <Run Text="2) «2. EEPROM» → «Считать EEPROM» — буфер станет «FLASH + EEPROM (fulldump)»" />
+                                    <LineBreak />
+                                    <Run Text="3) «3. Редактор» → «Сохранить FULL» (или отдельно FLASH / EEPROM)." />
+                                    <LineBreak /><LineBreak />
+                                    <Run Text="Запись на чип: «Прошить FLASH» и «Записать EEPROM» — из буфера редактора. FULL можно открыть целиком; при записи EEPROM вырежется 0x1000…0x13FF." />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
                         <Border Background="#EEF2FF" CornerRadius="8" Padding="14" Margin="0,0,0,10">
                             <StackPanel>
                                 <TextBlock Text="Последовательность этапов" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,10" />
                                 <TextBlock TextWrapping="Wrap" Foreground="#1E3A8A" LineHeight="22">
                                     <Run FontWeight="SemiBold" Text="Этап 1 — Подготовка" />
                                     <LineBreak />
-                                    <Run Text="Разобрать батарею, найти площадки у RSE1. Подключить ST-Link: 3.3V, SWIM, GND, RST. Драйвер ST-Link установлен. Выбрать прошивку: 1.2.6 (M365/PRO) или 1.2.8 (Lite/1S/PRO2)." />
+                                    <Run Text="Разобрать батарею, площадки у RSE1. ST-Link: 3.3V, SWIM, GND, RST. Драйвер установлен." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 2 — Статус чипа" />
                                     <LineBreak />
-                                    <Run Text="Вкладка «1. Программатор» → «Статус». Если «Закрыт (ROP ON)» — перед прошивкой Unlock (сотрёт flash и EEPROM). Если «Открыт» — можно сразу шить." />
+                                    <Run Text="Кнопка «Статус» сверху. Если «Закрыт (ROP ON)» — на «1. FLASH» «Открыть ROP» (сотрёт flash и EEPROM). Если «Открыт» — можно шить." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 3 — Прошивка FLASH" />
                                     <LineBreak />
-                                    <Run Text="Выбрать HEX (пресет) → «Прошить» → дождаться Verify OK. При необходимости «Считать flash» и сохранить дамп на вкладке «2. Дамп»." />
+                                    <Run Text="«1. FLASH» → пресет (в редактор) или свой HEX через «3. Редактор» → баннер «FLASH загружен» → «Прошить FLASH» → Verify OK." />
                                     <LineBreak /><LineBreak />
-                                    <Run FontWeight="SemiBold" Text="Этап 4 — Инициализация EEPROM (AA AA)" />
+                                    <Run FontWeight="SemiBold" Text="Этап 4 — Инициализация EEPROM" />
                                     <LineBreak />
-                                    <Run Text="Вкладка «3. DATA MEMORY» → «Записать только AA AA». Затем «Считать EEPROM» — UID около 0x10E0 должен заполниться. Без этого будет ошибка 22." />
+                                    <Run Text="«2. EEPROM» → «Инициализировать EEPROM» (AA AA → 20 с → UID → 5A 5A). Без UID — ошибка 22. Результат попадёт в редактор." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 5 — Серийник и параметры" />
                                     <LineBreak />
-                                    <Run Text="Открыть EEPROM HEX в M365BmsTool: SN (не 3GA…), ёмкость, циклы, дата → сохранить → записать EEPROM сюда или через STVP. Иначе ошибка 23." />
+                                    <Run Text="M365BmsTool: SN (не 3GA…), ёмкость, циклы → сохранить HEX → «3. Редактор» → «Открыть HEX…» → «2. EEPROM» → «Записать EEPROM». Иначе ошибка 23." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 6 — Проверка на самокате" />
                                     <LineBreak />
-                                    <Run Text="Отключить ST-Link, собрать батарею, вставить в самокат. В приложении / DownG: нет ошибок 21/22/23, видна версия BMS и SN." />
+                                    <Run Text="Отключить ST-Link, собрать батарею, вставить в самокат. DownG / приложение: нет 21/22/23, видны версия BMS и SN." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 7 — Защита (по желанию)" />
                                     <LineBreak />
-                                    <Run Text="Снова подключить ST-Link → на «Программаторе» включить чекбокс ROP ON при следующей прошивке или записать option bytes. После ROP ON чтение flash без Unlock невозможно." />
+                                    <Run Text="Когда EEPROM готов — «Закрыть ROP» на «1. FLASH». После этого чтение flash без Unlock (со стиранием) невозможно." />
                                 </TextBlock>
                             </StackPanel>
                         </Border>
@@ -94,19 +138,19 @@
                             <StackPanel>
                                 <TextBlock Text="Зачем писать AA AA @ 0x1000" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8" />
                                 <TextBlock TextWrapping="Wrap" Foreground="#374151" LineHeight="22">
-                                    <Run Text="Flash (PROGRAM MEMORY) и EEPROM (DATA MEMORY) — разные области. Дамп 1.2.6/1.2.8 заливает только код. После Unlock / снятия ROP EEPROM часто пустая: нет UID, нет нормального SN." />
+                                    <Run Text="Flash (PROGRAM MEMORY) и EEPROM (DATA MEMORY) — разные области. Пресеты 1.2.6/1.2.8 — только код FLASH. После Unlock EEPROM часто пустая: нет UID и нормального SN." />
                                     <LineBreak /><LineBreak />
-                                    <Run Text="AA AA по адресу 0x1000 — «магия» стоковой прошивки: после записи + чтения BMS сама собирает служебный UID (~0x10E0). Без этого самокат / DownG почти всегда даёт ошибку 22 (пароль/UID)." />
+                                    <Run Text="AA AA @ 0x1000 — «магия» стока: после записи BMS собирает UID (~0x10E0). Без этого почти всегда ошибка 22." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Чтобы не было ошибок:" />
                                     <LineBreak />
-                                    <Run Text="• 21 (Bad Flash) — этап 3: правильный fulldump PROGRAM MEMORY." />
+                                    <Run Text="• 21 (Bad Flash) — этап 3: правильный FLASH в редакторе и «Прошить FLASH»." />
                                     <LineBreak />
-                                    <Run Text="• 22 (UID) — этап 4: AA AA @ 0x1000, затем считать EEPROM." />
+                                    <Run Text="• 22 (UID) — этап 4: «Инициализировать EEPROM»." />
                                     <LineBreak />
-                                    <Run Text="• 23 (дефолтный SN 3GA…) — этап 5: сменить SN в M365BmsTool (M365: J, PRO: X)." />
+                                    <Run Text="• 23 (дефолтный SN 3GA…) — этап 5: сменить SN в M365BmsTool (M365: J, PRO: X), затем записать EEPROM из редактора." />
                                     <LineBreak /><LineBreak />
-                                    <Run Text="Если BMS уже живая и UID на месте — AA AA снова не пишите, только правьте нужные поля в Tool." />
+                                    <Run Text="Если BMS уже живая и UID на месте — AA AA снова не пишите, только правьте поля в Tool и заливайте HEX через редактор." />
                                 </TextBlock>
                             </StackPanel>
                         </Border>
@@ -114,42 +158,52 @@
                 </ScrollViewer>
             </TabItem>
 
-            <!-- 1 Programmer -->
-            <TabItem Header="1. Программатор">
+            <!-- 1 FLASH -->
+            <TabItem Header="1. FLASH">
                 <ScrollViewer Margin="8" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
+                        <Border Background="#EEF2FF" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                            <TextBlock TextWrapping="Wrap" Foreground="#1E3A8A"
+                                       Text="Раздел FLASH (PROGRAM MEMORY 0x8000…0xFFFF). Сюда только код прошивки. EEPROM — вкладка «2. EEPROM»." />
+                        </Border>
+
+                        <Border x:Name="FlashBufferStatusBorder" Background="#FEF3C7" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                            <TextBlock x:Name="FlashBufferStatusText" TextWrapping="Wrap" FontWeight="SemiBold"
+                                       Foreground="#92400E"
+                                       Text="FLASH не загружен — откройте HEX в «3. Редактор» или выберите пресет ниже / «Считать FLASH»." />
+                        </Border>
+
                         <Border Background="White" CornerRadius="8" Padding="14" Margin="0,0,0,10">
                             <StackPanel>
-                                <TextBlock Text="Файл прошивки (PROGRAM MEMORY)" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8" />
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="Обзор…" Padding="12,6" Margin="8,0,0,0"
-                                            Click="BrowseFirmware_Click" />
-                                    <TextBox x:Name="FirmwarePathBox" FontFamily="Consolas" Padding="8,6"
-                                             VerticalContentAlignment="Center" />
-                                </DockPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                    <Button Content="Пресет 1.2.6 (M365/PRO)" Padding="10,6" Margin="0,0,8,0"
+                                <TextBlock Text="Пресеты FLASH → редактор" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8" />
+                                <TextBlock Margin="0,0,0,8" TextWrapping="Wrap" Foreground="#6B7280"
+                                           Text="Пресет сразу открывается во вкладке «3. Редактор». Свой HEX — тоже только там («Открыть HEX…»). Затем «Прошить FLASH» пишет буфер редактора." />
+                                <WrapPanel>
+                                    <Button Content="Пресет 1.2.6 (M365/PRO)" Padding="10,6" Margin="0,0,8,6"
                                             Click="Preset126_Click" />
-                                    <Button Content="Пресет 1.2.8 (Lite/1S/PRO2)" Padding="10,6"
+                                    <Button Content="Пресет 1.2.8 (Lite/1S/PRO2)" Padding="10,6" Margin="0,0,8,6"
                                             Click="Preset128_Click" />
-                                </StackPanel>
+                                    <Button Content="Пресет 1.1.5" Padding="10,6" Margin="0,0,8,6"
+                                            Click="Preset115_Click" />
+                                </WrapPanel>
                             </StackPanel>
                         </Border>
 
                         <Border Background="White" CornerRadius="8" Padding="14" Margin="0,0,0,10">
                             <StackPanel>
-                                <TextBlock Text="Действия" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8" />
+                                <TextBlock Text="Действия FLASH" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8" />
                                 <WrapPanel>
-                                    <Button x:Name="FlashButton" Content="Прошить" Padding="14,8" Margin="0,0,8,6"
+                                    <Button x:Name="FlashButton" Content="Прошить FLASH" Padding="14,8" Margin="0,0,8,6"
                                             FontWeight="SemiBold" Click="Flash_Click" />
-                                    <Button Content="Считать flash" Padding="14,8" Margin="0,0,8,6" Click="ReadFlash_Click" />
-                                    <Button Content="Verify" Padding="14,8" Margin="0,0,8,6" Click="Verify_Click" />
-                                    <Button Content="Unlock (−u)" Padding="14,8" Margin="0,0,8,6" Click="Unlock_Click" />
+                                    <Button Content="Считать FLASH" Padding="14,8" Margin="0,0,8,6" Click="ReadFlash_Click" />
+                                    <Button Content="Verify FLASH" Padding="14,8" Margin="0,0,8,6" Click="Verify_Click" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <Button Content="Открыть ROP (−u)" Padding="14,8" Margin="0,0,8,0" Click="Unlock_Click" />
+                                        <Button Content="Закрыть ROP" Padding="14,8" Click="CloseRop_Click" />
+                                    </StackPanel>
                                 </WrapPanel>
-                                <CheckBox x:Name="RopAfterCheck" Margin="0,8,0,0"
-                                          Content="После прошивки включить защиту снова (ROP ON)" />
                                 <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Foreground="#6B7280"
-                                           Text="Если чип закрыт — перед прошивкой будет предложено снять ROP (массовое стирание). Unlock (−u) сбрасывает option bytes." />
+                                           Text="Порядок: пресет/HEX в редактор → Прошить FLASH → «2. EEPROM» → при необходимости Закрыть ROP. FULL: Считать FLASH → Считать EEPROM → Сохранить FULL в редакторе." />
                             </StackPanel>
                         </Border>
 
@@ -164,21 +218,84 @@
                 </ScrollViewer>
             </TabItem>
 
-            <!-- 2 Dump editor -->
-            <TabItem Header="2. Дамп flash">
+            <!-- 2 EEPROM -->
+            <TabItem Header="2. EEPROM">
+                <ScrollViewer Margin="8" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <Border Background="#ECFDF5" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                            <TextBlock TextWrapping="Wrap" Foreground="#065F46"
+                                       Text="Раздел EEPROM (DATA MEMORY 0x1000…0x13FF). Файлы открывают только в «3. Редактор». «Записать EEPROM» берёт буфер редактора (чистый EEPROM или FULL)." />
+                        </Border>
+
+                        <Border x:Name="EepromBufferStatusBorder" Background="#FEF3C7" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                            <TextBlock x:Name="EepromBufferStatusText" TextWrapping="Wrap" FontWeight="SemiBold"
+                                       Foreground="#92400E"
+                                       Text="EEPROM не загружен — откройте HEX в «3. Редактор» или «Считать EEPROM»." />
+                        </Border>
+
+                        <Border Background="#FEF3C7" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                            <TextBlock TextWrapping="Wrap" Foreground="#92400E"
+                                       Text="Зачем AA AA и ошибки 21/22/23 — вкладка «0. Подключение». После прошивки FLASH часто нужна инициализация UID." />
+                        </Border>
+
+                        <Border Background="White" CornerRadius="8" Padding="14" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="После прошивки FLASH" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Foreground="#6B7280" LineHeight="20"
+                                           Text="Проверьте EEPROM. Если нужна инициализация: AA AA → пауза 20 с → UID → 5A 5A. SN/ёмкость в M365BmsTool → открыть HEX в редакторе → «Записать EEPROM»." />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <Button Content="Проверить EEPROM"
+                                            Padding="14,8" Margin="0,0,8,0"
+                                            HorizontalAlignment="Left"
+                                            Click="CheckEeprom_Click" />
+                                    <Button Content="Инициализировать EEPROM"
+                                            Padding="14,8"
+                                            HorizontalAlignment="Left" FontWeight="SemiBold"
+                                            Click="InitEeprom_Click" />
+                                </StackPanel>
+                                <Border x:Name="EepromInitStatusBorder" Background="#F3F4F6" CornerRadius="6" Padding="10,8" Margin="0,0,0,14">
+                                    <TextBlock x:Name="EepromInitStatusText" TextWrapping="Wrap" Foreground="#374151"
+                                               Text="Статус инициализации: нажмите «Проверить EEPROM»." />
+                                </Border>
+
+                                <WrapPanel Margin="0,0,0,0">
+                                    <Button Content="Считать EEPROM" Padding="12,6" Margin="0,0,8,6" Click="ReadEeprom_Click" />
+                                    <Button Content="Записать EEPROM" Padding="12,6" Margin="0,0,8,6"
+                                            FontWeight="SemiBold" Click="WriteEeprom_Click" />
+                                    <Button Content="Verify EEPROM" Padding="12,6" Margin="0,0,8,6" Click="VerifyEeprom_Click" />
+                                </WrapPanel>
+                                <TextBlock x:Name="EepromMagicText" Margin="0,8,0,0" Foreground="#6B7280"
+                                           Text="Состояние: —" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- 3 Dump editor -->
+            <TabItem Header="3. Редактор">
                 <DockPanel Margin="8">
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                         <WrapPanel>
                             <Button Content="Открыть HEX…" Padding="12,6" Margin="0,0,8,6" Click="OpenDump_Click" />
-                            <Button Content="Сохранить HEX…" Padding="12,6" Margin="0,0,8,6" Click="SaveDump_Click" />
+                            <Button x:Name="SaveFlashDumpButton" Content="Сохранить FLASH" Padding="12,6" Margin="0,0,8,6"
+                                    Click="SaveFlashDump_Click" IsEnabled="False" />
+                            <Button x:Name="SaveEepromDumpButton" Content="Сохранить EEPROM" Padding="12,6" Margin="0,0,8,6"
+                                    Click="SaveEepromDump_Click" IsEnabled="False" />
+                            <Button x:Name="SaveFullDumpButton" Content="Сохранить FULL" Padding="12,6" Margin="0,0,8,6"
+                                    FontWeight="SemiBold" Click="SaveFullDump_Click" IsEnabled="False" />
                             <TextBlock Text="Адрес" VerticalAlignment="Center" Margin="8,0,6,6" />
                             <TextBox x:Name="GotoBox" Width="80" Margin="0,0,8,6" FontFamily="Consolas"
                                      Padding="6,4" Text="8000" />
                             <Button Content="Перейти" Padding="12,6" Margin="0,0,8,6" Click="GotoPage_Click" />
                             <Button Content="Применить строку" Padding="12,6" Margin="0,0,8,6" Click="ApplyRow_Click" />
                         </WrapPanel>
+                        <Border x:Name="DumpLayoutBorder" Background="#F3F4F6" CornerRadius="6" Padding="10,6" Margin="0,0,0,8">
+                            <TextBlock x:Name="DumpLayoutStatus" FontWeight="SemiBold" Foreground="#374151"
+                                       Text="Формат буфера: — (нет данных)" />
+                        </Border>
                         <TextBlock x:Name="DumpInfo" Foreground="#6B7280" TextWrapping="Wrap"
-                                   Text="Откройте HEX или считайте flash на вкладке «Программатор»." />
+                                   Text="Единственное место загрузки HEX. Пресеты FLASH (вкладка 1) тоже открываются сюда. Прошить / записать EEPROM — из этого буфера." />
                     </StackPanel>
                     <DataGrid x:Name="HexGrid"
                               AutoGenerateColumns="False" CanUserAddRows="False"
@@ -191,42 +308,6 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
-            </TabItem>
-
-            <!-- 3 DATA MEMORY -->
-            <TabItem Header="3. DATA MEMORY">
-                <ScrollViewer Margin="8" VerticalScrollBarVisibility="Auto">
-                    <StackPanel>
-                        <Border Background="#FEF3C7" CornerRadius="8" Padding="12" Margin="0,0,0,10">
-                            <TextBlock TextWrapping="Wrap" Foreground="#92400E"
-                                       Text="Зачем AA AA и как избежать ошибок 21/22/23 — см. вкладку «0. Подключение». Здесь только действия с EEPROM." />
-                        </Border>
-
-                        <Border Background="White" CornerRadius="8" Padding="14" Margin="0,0,0,10">
-                            <StackPanel>
-                                <TextBlock Text="EEPROM HEX" FontWeight="SemiBold" Margin="0,0,0,8" />
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="Обзор…" Padding="12,6" Margin="8,0,0,0"
-                                            Click="BrowseEeprom_Click" />
-                                    <TextBox x:Name="EepromPathBox" FontFamily="Consolas" Padding="8,6"
-                                             VerticalContentAlignment="Center" />
-                                </DockPanel>
-                                <WrapPanel Margin="0,10,0,0">
-                                    <Button Content="Считать EEPROM" Padding="12,6" Margin="0,0,8,6" Click="ReadEeprom_Click" />
-                                    <Button Content="Записать EEPROM" Padding="12,6" Margin="0,0,8,6" Click="WriteEeprom_Click" />
-                                    <Button Content="AA AA @ 0x1000 → файл" Padding="12,6" Margin="0,0,8,6"
-                                            Click="ArmMagicFile_Click" />
-                                    <Button Content="Записать только AA AA" Padding="12,6" Margin="0,0,8,6"
-                                            Click="WriteMagic_Click" />
-                                </WrapPanel>
-                                <TextBlock x:Name="EepromMagicText" Margin="0,8,0,0" Foreground="#6B7280"
-                                           Text="Magic: —" />
-                                <TextBlock Margin="0,10,0,0" TextWrapping="Wrap" Foreground="#6B7280" LineHeight="20"
-                                           Text="После AA AA: Program/запись → Read/считывание, пока UID не появится. SN и ёмкость удобнее править в M365BmsTool." />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </ScrollViewer>
             </TabItem>
         </TabControl>
     </DockPanel>

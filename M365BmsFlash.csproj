@@ -9,6 +9,7 @@
     <ApplicationTitle>M365 BMS Flash</ApplicationTitle>
     <RootNamespace>M365BmsFlash</RootNamespace>
     <AssemblyName>M365BmsFlash</AssemblyName>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,6 +20,7 @@
     <None Include="Tools\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="Tools" />
     <None Include="Firmware\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="Firmware" />
     <None Include="Drivers\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="Drivers" />
+    <None Include="Docs\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="Docs" />
   </ItemGroup>
 
 </Project>

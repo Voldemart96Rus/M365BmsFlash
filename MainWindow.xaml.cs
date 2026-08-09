@@ -11,14 +11,22 @@ public partial class MainWindow : Window
 {
     private readonly Stm8FlashClient _flash = new();
     private IntelHexFile? _dump;
+    private DumpLayout _dumpLayout = DumpLayout.FlashOnly;
     private uint _pageBase = ProgramMemory.Start;
     private bool _busy;
+    private string _fileToken = "00_00";
+    private string _ropSummary = "—";
+    private string _snSummary = "—";
+    private string _uidSummary = "—";
+    private string _eepromSummary = "—";
+    private string _flashSummary = "—";
 
     public MainWindow()
     {
         InitializeComponent();
-        Preset126_Click(this, new RoutedEventArgs());
         AppendLog($"Tools: {_flash.ToolsDirectory}\nTool exists: {_flash.ToolExists}");
+        RefreshGlobalSummary();
+        RefreshDumpLayoutStatus();
     }
 
     private void ApplyClientSettings()
@@ -36,7 +44,7 @@ public partial class MainWindow : Window
         try
         {
             ApplyClientSettings();
-            SetStatus("Проверка связи / ROP…");
+            SetStatus("Вход в SWIM / проверка ROP…");
             var (status, rop, detail) = await _flash.ProbeStatusAsync();
             ApplyStatusBadge(status, rop);
             AppendLog("=== Статус ===\n" + detail);
@@ -44,7 +52,7 @@ public partial class MainWindow : Window
             {
                 ChipStatus.Open => "Чип открыт (можно читать/писать).",
                 ChipStatus.Protected => "Чип закрыт ROP — нужен Unlock перед прошивкой.",
-                ChipStatus.NoLink => "Нет связи. Проверьте ST-Link и проводку.",
+                ChipStatus.NoLink => "Нет связи. Нужны 3.3V/SWIM/GND/RST; если MCU работал — повторите «Статус».",
                 _ => "Статус неизвестен.",
             });
         }
@@ -67,40 +75,82 @@ public partial class MainWindow : Window
             ChipStatus.NoLink => new SolidColorBrush(Color.FromRgb(0xB4, 0x53, 0x09)),
             _ => new SolidColorBrush(Color.FromRgb(0x6B, 0x72, 0x80)),
         };
+
+        _ropSummary = StatusBadge.Text;
+        RefreshGlobalSummary();
     }
 
-    private void BrowseFirmware_Click(object sender, RoutedEventArgs e)
+    private void RefreshGlobalSummary()
     {
-        var dlg = new OpenFileDialog
-        {
-            Filter = "Intel HEX (*.hex;*.ihx)|*.hex;*.ihx|Все файлы|*.*",
-            Title = "Выберите прошивку PROGRAM MEMORY",
-        };
-        if (dlg.ShowDialog() == true)
-            FirmwarePathBox.Text = dlg.FileName;
+        GlobalRopText.Text = "ROP: " + _ropSummary;
+        GlobalSnText.Text = "SN: " + _snSummary;
+        GlobalUidText.Text = "UID: " + _uidSummary;
+        GlobalEepromText.Text = "EEPROM: " + _eepromSummary;
+        GlobalFlashText.Text = "Flash: " + _flashSummary;
     }
 
     private void Preset126_Click(object sender, RoutedEventArgs e) =>
-        FirmwarePathBox.Text = Path.Combine(Stm8FlashClient.FindFirmwareDir(), "bms1.2.6_fulldump.hex");
+        LoadPresetIntoEditor("bms1.2.6_fulldump.hex");
 
     private void Preset128_Click(object sender, RoutedEventArgs e) =>
-        FirmwarePathBox.Text = Path.Combine(Stm8FlashClient.FindFirmwareDir(), "bms1.2.8_fulldump.hex");
+        LoadPresetIntoEditor("bms1.2.8_fulldump.hex");
+
+    private void Preset115_Click(object sender, RoutedEventArgs e) =>
+        LoadPresetIntoEditor("bms_program_memory_v1.1.5.hex");
+
+    private void LoadPresetIntoEditor(string fileName)
+    {
+        var path = Path.Combine(Stm8FlashClient.FindFirmwareDir(), fileName);
+        if (!File.Exists(path))
+        {
+            MessageBox.Show("Пресет не найден:\n" + path, "FLASH", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            SetDump(IntelHexFile.Load(path), preferLayout: DumpLayout.FlashOnly);
+            DumpInfo.Text = $"Пресет: {fileName} — {ChipDump.Describe(_dumpLayout, _dump!)}";
+            MainTabs.SelectedIndex = 3;
+            SetStatus("Пресет загружен в редактор: " + fileName);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "FLASH", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private string? MaterializeEditorFlashTemp()
+    {
+        if (_dump is null || ProgramMemory.CountPresent(_dump) == 0)
+            return null;
+        var tmp = Path.Combine(Path.GetTempPath(), $"m365_editor_flash_{Guid.NewGuid():N}.hex");
+        ChipDump.Save(_dump, DumpLayout.FlashOnly, tmp);
+        return tmp;
+    }
 
     private async void Flash_Click(object sender, RoutedEventArgs e)
     {
-        var path = FirmwarePathBox.Text.Trim();
-        if (!File.Exists(path))
+        if (_dump is null || ProgramMemory.CountPresent(_dump) == 0)
         {
-            MessageBox.Show("Файл прошивки не найден.", "Flash", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(
+                "В редакторе нет FLASH.\nВыберите пресет на вкладке «1. FLASH» или «Открыть HEX…» в редакторе / «Считать FLASH».",
+                "Flash",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
             return;
         }
+
+        var path = MaterializeEditorFlashTemp();
+        if (path is null) return;
 
         if (!await BeginBusyAsync()) return;
         try
         {
             ApplyClientSettings();
             SetStatus("Проверка ROP перед прошивкой…");
-            var (status, _, detail) = await _flash.ProbeStatusAsync();
+            var (status, rop, detail) = await _flash.ProbeStatusAsync();
+            ApplyStatusBadge(status, rop);
             AppendLog("=== Pre-flash status ===\n" + detail);
 
             if (status == ChipStatus.NoLink)
@@ -112,7 +162,7 @@ public partial class MainWindow : Window
             if (status == ChipStatus.Protected)
             {
                 var confirm = MessageBox.Show(
-                    "Чип закрыт (ROP ON).\nСнять защиту? Это ПОЛНОСТЬЮ сотрёт flash и EEPROM, затем будет записана выбранная прошивка.",
+                    "Чип закрыт (ROP ON).\nСнять защиту? Это ПОЛНОСТЬЮ сотрёт flash и EEPROM, затем будет записана прошивка из редактора.",
                     "Unlock + Flash",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Warning);
@@ -123,7 +173,6 @@ public partial class MainWindow : Window
                 AppendLog("=== Unlock ===\n" + unlock.Output);
                 if (!unlock.Ok)
                 {
-                    // fallback: write ROP OFF opt
                     var optOff = OptionBytes.WriteRopHexToTemp(enableProtection: false);
                     try
                     {
@@ -140,7 +189,7 @@ public partial class MainWindow : Window
                 }
             }
 
-            SetStatus("Прошивка flash…");
+            SetStatus("Прошивка FLASH из редактора…");
             var write = await _flash.WriteFlashAsync(path);
             AppendLog("=== Write flash ===\n" + write.Output);
             if (!write.Ok)
@@ -154,57 +203,96 @@ public partial class MainWindow : Window
             var verify = await _flash.VerifyFlashAsync(path);
             AppendLog("=== Verify ===\n" + verify.Output);
 
-            if (RopAfterCheck.IsChecked == true)
+            SetStatus(verify.Ok ? "Прошивка OK (verify passed)." : "Прошивка записана, verify с предупреждениями.");
+            _flashSummary = verify.Ok ? "OK (verify)" : "записана (verify с предупреждениями)";
+            RefreshGlobalSummary();
+
+            if (DataMemory.HasEepromPayload(_dump))
             {
-                var lockConfirm = MessageBox.Show(
-                    "Включить ROP снова? После этого чтение flash будет невозможно без Unlock (со стиранием).",
-                    "ROP ON",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Question);
-                if (lockConfirm == MessageBoxResult.Yes)
+                SetStatus("В буфере есть EEPROM — запись DATA MEMORY…");
+                var ee = await _flash.WriteEepromImageAsync(_dump);
+                AppendLog("=== Write EEPROM (из буфера FULL) ===\n" + ee.Output);
+                if (!ee.Ok)
                 {
-                    var optOn = OptionBytes.WriteRopHexToTemp(enableProtection: true);
-                    try
+                    MessageBox.Show(
+                        "Flash записан, но EEPROM из буфера не записался.\nСм. лог.",
+                        "Flash",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
+                else
+                {
+                    SetStatus("Verify EEPROM…");
+                    var ve = await _flash.VerifyEepromImageAsync(_dump);
+                    AppendLog("=== Verify EEPROM (после записи) ===\n" + ve.Output);
+                    if (!ve.Ok)
                     {
-                        SetStatus("Запись ROP ON…");
-                        var w = await _flash.WriteOptAsync(optOn);
-                        AppendLog("=== Write OPT ROP ON ===\n" + w.Output);
+                        MessageBox.Show(
+                            "EEPROM записан, но verify не прошёл.\nСм. лог.",
+                            "Flash",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Warning);
                     }
-                    finally { TryDelete(optOn); }
                 }
             }
 
-            // load into editor buffer
-            try
-            {
-                _dump = IntelHexFile.Load(path);
-                RefreshHexGrid();
-                DumpInfo.Text = $"Буфер из файла прошивки: {path} ({_dump.Count} байт)";
-            }
-            catch (Exception ex)
-            {
-                AppendLog("Не удалось загрузить HEX в редактор: " + ex.Message);
-            }
+            SetStatus("Проверка ROP и EEPROM после прошивки…");
+            var (postStatus, postRop, postDetail) = await _flash.ProbeStatusAsync();
+            ApplyStatusBadge(postStatus, postRop);
+            AppendLog("=== Post-flash status ===\n" + postDetail);
 
-            SetStatus(verify.Ok ? "Прошивка OK (verify passed)." : "Прошивка записана, verify с предупреждениями.");
-            MessageBox.Show(
-                verify.Ok
-                    ? "Прошивка записана и проверена.\nПри необходимости считайте flash или настройте DATA MEMORY."
-                    : "Прошивка записана. Verify завершился с предупреждениями — смотрите лог.",
-                "Flash",
-                MessageBoxButton.OK,
-                verify.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            var needInit = await TryCheckEepromNeedAsync();
+            var summary =
+                $"Прошивка: {_flashSummary}\n" +
+                $"ROP: {_ropSummary}\n" +
+                $"EEPROM: {_eepromSummary}";
+
+            if (needInit == true)
+            {
+                var offer = MessageBox.Show(
+                    summary + "\n\nEEPROM нужно инициализировать (иначе ошибка 22).\nЗапустить инициализацию сейчас?",
+                    "После прошивки",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (offer == MessageBoxResult.Yes)
+                {
+                    MainTabs.SelectedIndex = 2;
+                    await InitEepromCoreAsync(showStartPrompt: false);
+                }
+                else
+                {
+                    MessageBox.Show(
+                        summary + "\n\nИнициализацию можно сделать на вкладке «2. EEPROM».",
+                        "Flash",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+            }
+            else
+            {
+                MessageBox.Show(
+                    summary + (needInit == false
+                        ? "\n\nИнициализация EEPROM не требуется."
+                        : "\n\nEEPROM проверить не удалось — смотрите лог / вкладку «2. EEPROM»."),
+                    "Flash",
+                    MessageBoxButton.OK,
+                    needInit == false ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
         }
-        finally { EndBusy(); }
+        finally
+        {
+            TryDelete(path);
+            EndBusy();
+        }
     }
 
     private async void ReadFlash_Click(object sender, RoutedEventArgs e)
     {
         if (!await BeginBusyAsync()) return;
+        var tmp = Path.Combine(Path.GetTempPath(), $"m365_flash_read_{Guid.NewGuid():N}.hex");
         try
         {
             ApplyClientSettings();
-            var tmp = Path.Combine(Path.GetTempPath(), $"m365_flash_read_{Guid.NewGuid():N}.hex");
             SetStatus("Чтение flash…");
             var r = await _flash.ReadFlashAsync(tmp);
             AppendLog("=== Read flash ===\n" + r.Output);
@@ -220,24 +308,78 @@ public partial class MainWindow : Window
                 return;
             }
 
-            _dump = IntelHexFile.Load(tmp);
-            ProgramMemory.EnsureFullImage(_dump);
+            SetStatus("Verify FLASH…");
+            var verify = await _flash.VerifyFlashAsync(tmp);
+            AppendLog("=== Verify FLASH (после чтения) ===\n" + verify.Output);
+            if (!verify.Ok)
+            {
+                MessageBox.Show(
+                    "FLASH считан, но verify не совпал с чипом.\nСм. лог.",
+                    "Verify",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+
+            _dump = ProgramMemory.ToFullImage(IntelHexFile.Load(tmp));
+            _dumpLayout = DumpLayout.FlashOnly;
+
+            SetStatus("Чтение EEPROM (SN/UID для имени)…");
+            await TryRefreshSnUidFromEepromAsync();
+
             RefreshHexGrid();
-            DumpInfo.Text = $"Считано с чипа: {_dump.Count} байт ({ProgramMemory.Start:X4}…{ProgramMemory.End:X4})";
-            MainTabs.SelectedIndex = 2;
-            SetStatus("Flash считан в приложение.");
+            DumpInfo.Text =
+                $"Считано FLASH: {ChipDump.Describe(_dumpLayout, _dump)}" +
+                (verify.Ok ? " · Verify OK" : " · Verify FAIL") +
+                ". Чтобы FULL — «2. EEPROM» → «Считать EEPROM».";
+
+            MainTabs.SelectedIndex = 3;
+            SetStatus(verify.Ok
+                ? "FLASH считан, Verify OK."
+                : "FLASH считан, Verify с ошибкой — см. лог.");
         }
-        finally { EndBusy(); }
+        finally
+        {
+            TryDelete(tmp);
+            EndBusy();
+        }
+    }
+
+    /// <summary>Читает EEPROM и обновляет _fileToken / сводку SN+UID. Ошибки не блокируют flash.</summary>
+    private async Task TryRefreshSnUidFromEepromAsync()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"m365_eeprom_snuid_{Guid.NewGuid():N}.hex");
+        try
+        {
+            var r = await _flash.ReadEepromAsync(tmp);
+            AppendLog("=== EEPROM (SN/UID) ===\n" + r.Output);
+            if (!r.Ok || !File.Exists(tmp))
+                return;
+            ShowEepromState(IntelHexFile.Load(tmp));
+        }
+        catch (Exception ex)
+        {
+            AppendLog("EEPROM SN/UID: " + ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+        }
     }
 
     private async void Verify_Click(object sender, RoutedEventArgs e)
     {
-        var path = FirmwarePathBox.Text.Trim();
-        if (!File.Exists(path))
+        if (_dump is null || ProgramMemory.CountPresent(_dump) == 0)
         {
-            MessageBox.Show("Укажите HEX для сверки.", "Verify", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(
+                "В редакторе нет FLASH для сверки.\nЗагрузите пресет / HEX или «Считать FLASH».",
+                "Verify",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
             return;
         }
+
+        var path = MaterializeEditorFlashTemp();
+        if (path is null) return;
 
         if (!await BeginBusyAsync()) return;
         try
@@ -247,10 +389,14 @@ public partial class MainWindow : Window
             var r = await _flash.VerifyFlashAsync(path);
             AppendLog("=== Verify ===\n" + r.Output);
             SetStatus(r.Ok ? "Verify OK." : "Verify FAIL.");
-            MessageBox.Show(r.Ok ? "Содержимое flash совпадает с файлом." : "Несовпадение или ошибка.\nСм. лог.",
+            MessageBox.Show(r.Ok ? "Содержимое flash совпадает с буфером редактора." : "Несовпадение или ошибка.\nСм. лог.",
                 "Verify", MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
-        finally { EndBusy(); }
+        finally
+        {
+            TryDelete(path);
+            EndBusy();
+        }
     }
 
     private async void Unlock_Click(object sender, RoutedEventArgs e)
@@ -275,6 +421,43 @@ public partial class MainWindow : Window
         finally { EndBusy(); }
     }
 
+    private async void CloseRop_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(
+            "Закрыть ROP?\nПосле этого flash нельзя будет считать без Unlock (сотрёт flash и EEPROM).",
+            "Закрыть ROP",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        if (!await BeginBusyAsync()) return;
+        try
+        {
+            ApplyClientSettings();
+            SetStatus("Закрытие ROP…");
+            var optOn = OptionBytes.WriteRopHexToTemp(enableProtection: true);
+            try
+            {
+                var w = await _flash.WriteOptAsync(optOn);
+                AppendLog("=== Close ROP (OPT ON) ===\n" + w.Output);
+                if (!w.Ok)
+                {
+                    MessageBox.Show("Не удалось закрыть ROP.\nСм. лог.", "ROP",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    SetStatus("Закрытие ROP не удалось.");
+                    return;
+                }
+            }
+            finally { TryDelete(optOn); }
+
+            await Status_Click_Core();
+            SetStatus("ROP закрыт.");
+            MessageBox.Show("ROP закрыт. Чтение flash заблокировано.", "ROP",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally { EndBusy(); }
+    }
+
     private async Task Status_Click_Core()
     {
         var (status, rop, detail) = await _flash.ProbeStatusAsync();
@@ -287,15 +470,24 @@ public partial class MainWindow : Window
         var dlg = new OpenFileDialog
         {
             Filter = "Intel HEX (*.hex;*.ihx)|*.hex;*.ihx|Все файлы|*.*",
-            Title = "Открыть дамп PROGRAM MEMORY",
+            Title = "Открыть HEX (FLASH / EEPROM / FULL)",
         };
         if (dlg.ShowDialog() != true) return;
         try
         {
-            _dump = IntelHexFile.Load(dlg.FileName);
-            RefreshHexGrid();
-            DumpInfo.Text = $"Открыт: {dlg.FileName} ({_dump.Count} байт)";
-            SetStatus("Дамп загружен.");
+            SetDump(IntelHexFile.Load(dlg.FileName), preferLayout: null);
+            if (_dumpLayout is DumpLayout.EepromOnly or DumpLayout.FlashAndEeprom)
+                ShowEepromState(DataMemory.ToFullImage(_dump!));
+            DumpInfo.Text = $"Открыт: {dlg.FileName} — {ChipDump.Describe(_dumpLayout, _dump!)}";
+            SetStatus(_dumpLayout switch
+            {
+                DumpLayout.FlashAndEeprom => "Fulldump загружен (FLASH + EEPROM).",
+                DumpLayout.EepromOnly => "EEPROM загружен.",
+                _ => "Дамп FLASH загружен.",
+            });
+            if (_dumpLayout == DumpLayout.EepromOnly)
+                GotoBox.Text = "1000";
+            MainTabs.SelectedIndex = 3;
         }
         catch (Exception ex)
         {
@@ -303,26 +495,71 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SaveDump_Click(object sender, RoutedEventArgs e)
+    private void SaveFlashDump_Click(object sender, RoutedEventArgs e) =>
+        SaveDumpPart(DumpLayout.FlashOnly);
+
+    private void SaveEepromDump_Click(object sender, RoutedEventArgs e) =>
+        SaveDumpPart(DumpLayout.EepromOnly);
+
+    private void SaveFullDump_Click(object sender, RoutedEventArgs e) =>
+        SaveDumpPart(DumpLayout.FlashAndEeprom);
+
+    private void SaveDumpPart(DumpLayout saveAs)
     {
         if (_dump is null)
         {
-            MessageBox.Show("Нет дампа в памяти.", "Save", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Нет данных в редакторе.", "Save", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (saveAs == DumpLayout.FlashOnly && ProgramMemory.CountPresent(_dump) == 0)
+        {
+            MessageBox.Show("В буфере нет FLASH. Сначала «Считать FLASH» или откройте fulldump.", "Save",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (saveAs == DumpLayout.EepromOnly && !DataMemory.HasEepromPayload(_dump))
+        {
+            MessageBox.Show("В буфере нет EEPROM. Сначала «Считать EEPROM» или откройте HEX с DATA MEMORY.", "Save",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (saveAs == DumpLayout.FlashAndEeprom &&
+            (ProgramMemory.CountPresent(_dump) == 0 || !DataMemory.HasEepromPayload(_dump)))
+        {
+            MessageBox.Show(
+                "Для FULL нужны и FLASH, и EEPROM.\nСчитайте оба или откройте fulldump.",
+                "Save",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
             return;
         }
 
         var dlg = new SaveFileDialog
         {
             Filter = "Intel HEX (*.hex)|*.hex",
-            FileName = "bms_program_memory.hex",
-            Title = "Сохранить дамп flash",
+            FileName = ChipDump.SuggestFileName(saveAs, _fileToken),
+            Title = saveAs switch
+            {
+                DumpLayout.FlashAndEeprom => "Сохранить FULL (FLASH + EEPROM)",
+                DumpLayout.EepromOnly => "Сохранить EEPROM",
+                _ => "Сохранить FLASH",
+            },
         };
         if (dlg.ShowDialog() != true) return;
+
         try
         {
-            ProgramMemory.EnsureFullImage(_dump);
-            _dump.Save(dlg.FileName);
-            SetStatus("Дамп сохранён: " + dlg.FileName);
+            ChipDump.Save(_dump, saveAs, dlg.FileName);
+            DumpInfo.Text = $"Сохранён: {dlg.FileName} — {ChipDump.Describe(saveAs, ChipDump.Materialize(_dump, saveAs))}";
+            SetStatus(saveAs switch
+            {
+                DumpLayout.FlashAndEeprom => $"FULL сохранён: {dlg.FileName}",
+                DumpLayout.EepromOnly => $"EEPROM сохранён: {dlg.FileName}",
+                _ => $"FLASH сохранён: {dlg.FileName}",
+            });
         }
         catch (Exception ex)
         {
@@ -334,12 +571,16 @@ public partial class MainWindow : Window
     {
         if (!TryParseAddress(GotoBox.Text, out var addr))
         {
-            MessageBox.Show("Адрес: hex, например 8000 или 0x80A0.", "Goto", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Адрес: hex, например 8000, 1000 или 0x80A0.", "Goto", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        _pageBase = addr & ~(uint)(ProgramMemory.PageSize - 1);
-        if (_pageBase < ProgramMemory.Start) _pageBase = ProgramMemory.Start;
+        if (!ChipDump.TryClampPage(addr, _dumpLayout, out _pageBase, out var err))
+        {
+            MessageBox.Show(err ?? "Неверный адрес.", "Goto", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         RefreshHexGrid();
     }
 
@@ -384,47 +625,115 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetDump(IntelHexFile source, DumpLayout? preferLayout)
+    {
+        _dumpLayout = preferLayout ?? ChipDump.DetectLayout(source);
+        _dump = ChipDump.Materialize(source, _dumpLayout);
+        if (!ChipDump.TryClampPage(
+                _dumpLayout == DumpLayout.EepromOnly ? DataMemory.Base : _pageBase,
+                _dumpLayout,
+                out _pageBase,
+                out _))
+        {
+            _pageBase = _dumpLayout == DumpLayout.EepromOnly ? DataMemory.Base : ProgramMemory.Start;
+        }
+
+        RefreshHexGrid();
+    }
+
     private void RefreshHexGrid()
     {
         if (_dump is null)
         {
             HexGrid.ItemsSource = null;
+            RefreshDumpLayoutStatus();
             return;
         }
 
-        HexGrid.ItemsSource = ProgramMemory.BuildPageRows(_dump, _pageBase).ToList();
+        HexGrid.ItemsSource = ChipDump.BuildPageRows(_dump, _pageBase, _dumpLayout).ToList();
+        RefreshDumpLayoutStatus();
     }
 
-    private void BrowseEeprom_Click(object sender, RoutedEventArgs e)
+    private void RefreshDumpLayoutStatus()
     {
-        var dlg = new OpenFileDialog
+        var hasFlash = _dump is not null && ProgramMemory.CountPresent(_dump) > 0;
+        var hasEe = _dump is not null && DataMemory.HasEepromPayload(_dump);
+        SaveFlashDumpButton.IsEnabled = hasFlash;
+        SaveEepromDumpButton.IsEnabled = hasEe;
+        SaveFullDumpButton.IsEnabled = hasFlash && hasEe;
+        RefreshTabBufferStatus(hasFlash, hasEe);
+
+        if (_dump is null)
         {
-            Filter = "Intel HEX (*.hex;*.ihx)|*.hex;*.ihx|Все файлы|*.*",
-            Title = "EEPROM / DATA MEMORY HEX",
-        };
-        if (dlg.ShowDialog() == true)
+            DumpLayoutStatus.Text = "Формат буфера: — (нет данных)";
+            DumpLayoutStatus.Foreground = new SolidColorBrush(Color.FromRgb(0x37, 0x41, 0x51));
+            DumpLayoutBorder.Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF4, 0xF6));
+            return;
+        }
+
+        DumpLayoutStatus.Text = "Формат буфера: " + ChipDump.StatusLabel(_dumpLayout);
+        switch (_dumpLayout)
         {
-            EepromPathBox.Text = dlg.FileName;
-            TryShowMagic(dlg.FileName);
+            case DumpLayout.FlashAndEeprom:
+                DumpLayoutStatus.Foreground = new SolidColorBrush(Color.FromRgb(0x06, 0x5F, 0x46));
+                DumpLayoutBorder.Background = new SolidColorBrush(Color.FromRgb(0xD1, 0xFA, 0xE5));
+                break;
+            case DumpLayout.EepromOnly:
+                DumpLayoutStatus.Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E));
+                DumpLayoutBorder.Background = new SolidColorBrush(Color.FromRgb(0xFE, 0xF3, 0xC7));
+                break;
+            default:
+                DumpLayoutStatus.Foreground = new SolidColorBrush(Color.FromRgb(0x1E, 0x3A, 0x8A));
+                DumpLayoutBorder.Background = new SolidColorBrush(Color.FromRgb(0xDB, 0xEA, 0xFE));
+                break;
+        }
+    }
+
+    private void RefreshTabBufferStatus(bool hasFlash, bool hasEe)
+    {
+        if (hasFlash)
+        {
+            FlashBufferStatusText.Text = hasEe
+                ? "FLASH загружен в редакторе (буфер FULL: FLASH + EEPROM). Можно «Прошить FLASH»."
+                : "FLASH загружен в редакторе. Можно «Прошить FLASH».";
+            FlashBufferStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x06, 0x5F, 0x46));
+            FlashBufferStatusBorder.Background = new SolidColorBrush(Color.FromRgb(0xD1, 0xFA, 0xE5));
+        }
+        else
+        {
+            FlashBufferStatusText.Text =
+                "FLASH не загружен — откройте HEX в «3. Редактор» или выберите пресет ниже / «Считать FLASH».";
+            FlashBufferStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E));
+            FlashBufferStatusBorder.Background = new SolidColorBrush(Color.FromRgb(0xFE, 0xF3, 0xC7));
+        }
+
+        if (hasEe)
+        {
+            EepromBufferStatusText.Text = hasFlash
+                ? "EEPROM загружен в редакторе (буфер FULL). Можно «Записать EEPROM»."
+                : "EEPROM загружен в редакторе. Можно «Записать EEPROM».";
+            EepromBufferStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x06, 0x5F, 0x46));
+            EepromBufferStatusBorder.Background = new SolidColorBrush(Color.FromRgb(0xD1, 0xFA, 0xE5));
+        }
+        else
+        {
+            EepromBufferStatusText.Text =
+                "EEPROM не загружен — откройте HEX в «3. Редактор» или «Считать EEPROM».";
+            EepromBufferStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E));
+            EepromBufferStatusBorder.Background = new SolidColorBrush(Color.FromRgb(0xFE, 0xF3, 0xC7));
         }
     }
 
     private async void ReadEeprom_Click(object sender, RoutedEventArgs e)
     {
         if (!await BeginBusyAsync()) return;
+        string? tmp = null;
         try
         {
             ApplyClientSettings();
-            var dlg = new SaveFileDialog
-            {
-                Filter = "Intel HEX (*.hex)|*.hex",
-                FileName = "bms_data_memory.hex",
-                Title = "Куда сохранить EEPROM",
-            };
-            if (dlg.ShowDialog() != true) return;
-
+            tmp = Path.Combine(Path.GetTempPath(), $"m365_ee_read_{Guid.NewGuid():N}.hex");
             SetStatus("Чтение EEPROM…");
-            var r = await _flash.ReadEepromAsync(dlg.FileName);
+            var r = await _flash.ReadEepromAsync(tmp);
             AppendLog("=== Read EEPROM ===\n" + r.Output);
             if (!r.Ok)
             {
@@ -432,85 +741,53 @@ public partial class MainWindow : Window
                 return;
             }
 
-            EepromPathBox.Text = dlg.FileName;
-            TryShowMagic(dlg.FileName);
-            SetStatus("EEPROM считан.");
-        }
-        finally { EndBusy(); }
-    }
+            SetStatus("Verify EEPROM…");
+            var verify = await _flash.VerifyEepromAsync(tmp);
+            AppendLog("=== Verify EEPROM (после чтения) ===\n" + verify.Output);
+            if (!verify.Ok)
+            {
+                MessageBox.Show(
+                    "EEPROM считан, но verify не совпал с чипом.\nСм. лог.",
+                    "Verify",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
 
-    private async void WriteEeprom_Click(object sender, RoutedEventArgs e)
-    {
-        var path = EepromPathBox.Text.Trim();
-        if (!File.Exists(path))
-        {
-            MessageBox.Show("Укажите HEX EEPROM.", "EEPROM", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+            IntelHexFile hex;
+            try { hex = DataMemory.ToFullImage(IntelHexFile.Load(tmp)); }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не разобрать HEX:\n" + ex.Message, "EEPROM", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
 
-        if (!await BeginBusyAsync()) return;
-        try
-        {
-            ApplyClientSettings();
-            SetStatus("Запись EEPROM…");
-            var r = await _flash.WriteEepromAsync(path);
-            AppendLog("=== Write EEPROM ===\n" + r.Output);
-            SetStatus(r.Ok ? "EEPROM записан." : "Ошибка записи EEPROM.");
-            MessageBox.Show(r.Ok ? "EEPROM записан." : "Ошибка.\nСм. лог.", "EEPROM",
-                MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Error);
-        }
-        finally { EndBusy(); }
-    }
+            ShowEepromState(hex);
+            var verifyNote = verify.Ok ? " · Verify OK" : " · Verify FAIL";
 
-    private void ArmMagicFile_Click(object sender, RoutedEventArgs e)
-    {
-        var path = EepromPathBox.Text.Trim();
-        IntelHexFile hex;
-        try
-        {
-            hex = File.Exists(path) ? IntelHexFile.Load(path) : new IntelHexFile();
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(ex.Message, "Magic", MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
-        }
+            var flashReady = _dump is not null && ProgramMemory.CountPresent(_dump) > 0;
+            if (flashReady)
+            {
+                _dump = ChipDump.MergeFlashAndEeprom(_dump!, hex);
+                _dumpLayout = DumpLayout.FlashAndEeprom;
+                RefreshHexGrid();
+                DumpInfo.Text = $"Fulldump в редакторе: {ChipDump.Describe(_dumpLayout, _dump)}{verifyNote}";
+                MainTabs.SelectedIndex = 3;
+                SetStatus(verify.Ok
+                    ? "FLASH + EEPROM в редакторе, Verify OK."
+                    : "FLASH + EEPROM в редакторе, Verify с ошибкой.");
+                return;
+            }
 
-        DataMemory.ArmUidMagic(hex);
-        var dlg = new SaveFileDialog
-        {
-            Filter = "Intel HEX (*.hex)|*.hex",
-            FileName = Path.GetFileName(path) is { Length: > 0 } n ? n : "bms_data_memory_aaaa.hex",
-            Title = "Сохранить EEPROM с AA AA",
-        };
-        if (dlg.ShowDialog() != true) return;
-        hex.Save(dlg.FileName);
-        EepromPathBox.Text = dlg.FileName;
-        TryShowMagic(dlg.FileName);
-        SetStatus("В файл записан magic AA AA @ 0x1000.");
-    }
-
-    private async void WriteMagic_Click(object sender, RoutedEventArgs e)
-    {
-        var confirm = MessageBox.Show(
-            "Записать на чип только AA AA @ 0x1000 (остальное EEPROM из файла не трогаем — stm8flash пишет весь образ из HEX)?\n\nБудет создан минимальный HEX с AA AA и отправлен в EEPROM.",
-            "AA AA",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question);
-        if (confirm != MessageBoxResult.Yes) return;
-
-        if (!await BeginBusyAsync()) return;
-        string? tmp = null;
-        try
-        {
-            ApplyClientSettings();
-            tmp = DataMemory.WriteMinimalEepromHexToTemp(DataMemory.ArmUidMagic);
-            SetStatus("Запись AA AA…");
-            var r = await _flash.WriteEepromAsync(tmp);
-            AppendLog("=== Write AA AA ===\n" + r.Output);
-            SetStatus(r.Ok ? "AA AA записан." : "Ошибка записи AA AA.");
-            MessageBox.Show(r.Ok ? "Готово." : "Ошибка.\nСм. лог.", "AA AA",
-                MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Error);
+            _dump = hex;
+            _dumpLayout = DumpLayout.EepromOnly;
+            _pageBase = DataMemory.Base;
+            GotoBox.Text = "1000";
+            RefreshHexGrid();
+            DumpInfo.Text = $"EEPROM в редакторе: {ChipDump.Describe(_dumpLayout, _dump)}{verifyNote}";
+            MainTabs.SelectedIndex = 3;
+            SetStatus(verify.Ok
+                ? "EEPROM в редакторе, Verify OK."
+                : "EEPROM в редакторе, Verify с ошибкой.");
         }
         finally
         {
@@ -519,28 +796,424 @@ public partial class MainWindow : Window
         }
     }
 
-    private void TryShowMagic(string path)
+    private async void WriteEeprom_Click(object sender, RoutedEventArgs e)
     {
+        if (_dump is null || !DataMemory.HasEepromPayload(_dump))
+        {
+            MessageBox.Show(
+                "В редакторе нет EEPROM.\n«Считать EEPROM», открыть HEX в «3. Редактор», либо «Инициализировать EEPROM».",
+                "EEPROM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!await BeginBusyAsync()) return;
         try
         {
-            var hex = IntelHexFile.Load(path);
-            var m = DataMemory.ReadMagic(hex);
-            EepromMagicText.Text = $"Magic @ 0x1000: 0x{m:X4}" + (m == DataMemory.MagicUid ? " (AA AA)" : "");
+            ApplyClientSettings();
+            SetStatus("Запись EEPROM из редактора…");
+            var r = await _flash.WriteEepromImageAsync(_dump);
+            AppendLog("=== Write EEPROM (редактор) ===\n" + r.Output);
+            if (!r.Ok)
+            {
+                SetStatus("Ошибка записи EEPROM.");
+                MessageBox.Show("Ошибка записи.\nСм. лог.", "EEPROM",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            SetStatus("Verify EEPROM…");
+            var verify = await _flash.VerifyEepromImageAsync(_dump);
+            AppendLog("=== Verify EEPROM (после записи) ===\n" + verify.Output);
+            ShowEepromState(DataMemory.ToFullImage(_dump));
+            SetStatus(verify.Ok ? "EEPROM записан, Verify OK." : "EEPROM записан, Verify FAIL.");
+            MessageBox.Show(
+                verify.Ok
+                    ? "EEPROM записан, Verify OK."
+                    : "EEPROM записан, но verify не прошёл.\nСм. лог.",
+                "EEPROM",
+                MessageBoxButton.OK,
+                verify.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
-        catch
+        finally { EndBusy(); }
+    }
+
+    private async void VerifyEeprom_Click(object sender, RoutedEventArgs e)
+    {
+        if (_dump is null || !DataMemory.HasEepromPayload(_dump))
         {
-            EepromMagicText.Text = "Magic: —";
+            MessageBox.Show(
+                "В редакторе нет EEPROM для сверки.",
+                "Verify",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!await BeginBusyAsync()) return;
+        try
+        {
+            ApplyClientSettings();
+            SetStatus("Verify EEPROM…");
+            var r = await _flash.VerifyEepromImageAsync(_dump);
+            AppendLog("=== Verify EEPROM ===\n" + r.Output);
+            SetStatus(r.Ok ? "Verify EEPROM OK." : "Verify EEPROM FAIL.");
+            MessageBox.Show(
+                r.Ok ? "EEPROM на чипе совпадает с буфером редактора." : "Несовпадение или ошибка.\nСм. лог.",
+                "Verify",
+                MessageBoxButton.OK,
+                r.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally { EndBusy(); }
+    }
+
+    private async void CheckEeprom_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await BeginBusyAsync()) return;
+        try
+        {
+            ApplyClientSettings();
+            var need = await TryCheckEepromNeedAsync();
+            if (need is null)
+            {
+                MessageBox.Show("Не удалось проверить EEPROM.\nСм. лог.", "Проверка",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+        finally { EndBusy(); }
+    }
+
+    /// <summary>true = нужна init, false = не нужна, null = ошибка чтения.</summary>
+    private async Task<bool?> TryCheckEepromNeedAsync()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"m365_ee_check_{Guid.NewGuid():N}.hex");
+        try
+        {
+            SetStatus("Проверка EEPROM…");
+            var r = await _flash.ReadEepromAsync(tmp);
+            AppendLog("=== Check EEPROM ===\n" + r.Output);
+            if (!r.Ok)
+            {
+                SetInitStatus("Не удалось считать EEPROM. Проверьте ST-Link и питание.", needInit: null);
+                SetStatus("Проверка EEPROM: ошибка чтения.");
+                return null;
+            }
+
+            IntelHexFile hex;
+            try { hex = IntelHexFile.Load(tmp); }
+            catch (Exception ex)
+            {
+                SetInitStatus("Не разобрать HEX: " + ex.Message, needInit: null);
+                SetStatus("Проверка EEPROM: ошибка HEX.");
+                return null;
+            }
+
+            ShowEepromState(hex);
+            var need = !DataMemory.LooksInitialized(hex);
+            SetStatus(need ? "Проверка: нужна инициализация." : "Проверка: инициализация не нужна.");
+            return need;
+        }
+        finally
+        {
+            TryDelete(tmp);
         }
     }
 
-    private void OpenDrivers_Click(object sender, RoutedEventArgs e)
+    private async void InitEeprom_Click(object sender, RoutedEventArgs e)
     {
-        var dir = Path.Combine(AppContext.BaseDirectory, "Drivers");
+        if (!await BeginBusyAsync()) return;
+        try
+        {
+            await InitEepromCoreAsync(showStartPrompt: true);
+        }
+        finally { EndBusy(); }
+    }
+
+    private async Task InitEepromCoreAsync(bool showStartPrompt)
+    {
+        if (showStartPrompt)
+        {
+            var start = MessageBox.Show(
+                "Инициализация EEPROM после прошивки FLASH:\n" +
+                "1) Считать текущую EEPROM\n" +
+                "2) Записать AA AA @ 0x1000\n" +
+                "3) Подождать 20 секунд (MCU собирает UID)\n" +
+                "4) Считать и проверить UID — только тогда закрыть magic (5A 5A)\n\n" +
+                "Нужен подключённый ST-Link и питание BMS (3.3V). Продолжить?",
+                "Инициализировать EEPROM",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (start != MessageBoxResult.Yes) return;
+        }
+
+        string? beforePath = null;
+        string? afterPath = null;
+        string? writePath = null;
+        try
+        {
+            ApplyClientSettings();
+
+            beforePath = Path.Combine(Path.GetTempPath(), $"m365_ee_before_{Guid.NewGuid():N}.hex");
+            SetStatus("Чтение EEPROM (проверка)…");
+            var readBefore = await _flash.ReadEepromAsync(beforePath);
+            AppendLog("=== Init EEPROM: read before ===\n" + readBefore.Output);
+            if (!readBefore.Ok)
+            {
+                MessageBox.Show("Не удалось считать EEPROM.\nПроверьте ST-Link и питание.\nСм. лог.",
+                    "Инициализация", MessageBoxButton.OK, MessageBoxImage.Error);
+                SetStatus("Инициализация: ошибка чтения.");
+                return;
+            }
+
+            IntelHexFile beforeHex;
+            try { beforeHex = IntelHexFile.Load(beforePath); }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не разобрать HEX после чтения:\n" + ex.Message, "Инициализация",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            ShowEepromState(beforeHex);
+
+            if (DataMemory.LooksInitialized(beforeHex))
+            {
+                var sn = DataMemory.ReadSerial(beforeHex);
+                var uidAscii = DataMemory.DecodeUidAscii(beforeHex);
+                var again = MessageBox.Show(
+                    "EEPROM уже похоже инициализирована (UID на месте).\n\n" +
+                    $"SN: {(string.IsNullOrWhiteSpace(sn) ? "—" : sn)}\n" +
+                    $"UID: {(string.IsNullOrWhiteSpace(uidAscii) ? DataMemory.UidHex(beforeHex) : uidAscii)}\n\n" +
+                    "Повторная инициализация может пересобрать UID и сбить связку с серийником " +
+                    "(ошибка 22/23). Обычно это не нужно.\n\n" +
+                    "Всё равно проинициализировать заново?",
+                    "Уже инициализирована",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (again != MessageBoxResult.Yes)
+                {
+                    PushEepromIntoEditor(beforeHex);
+                    SetStatus("Инициализация отменена — EEPROM уже с UID.");
+                    return;
+                }
+            }
+
+            writePath = DataMemory.WriteMinimalEepromHexToTemp(DataMemory.ArmUidMagic);
+            SetStatus("Запись AA AA…");
+            var write = await _flash.WriteEepromAsync(writePath);
+            AppendLog("=== Init EEPROM: write AA AA ===\n" + write.Output);
+            if (!write.Ok)
+            {
+                MessageBox.Show("Не удалось записать AA AA.\nСм. лог.", "Инициализация",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+                SetStatus("Инициализация: ошибка записи AA AA.");
+                return;
+            }
+
+            const int waitSec = 20;
+            for (var left = waitSec; left >= 1; left--)
+            {
+                SetStatus($"Ожидание инициализации UID… {left} с");
+                await Task.Delay(1000);
+            }
+
+            afterPath = Path.Combine(Path.GetTempPath(), $"m365_ee_after_{Guid.NewGuid():N}.hex");
+            SetStatus("Проверка: чтение EEPROM…");
+            var readAfter = await _flash.ReadEepromAsync(afterPath);
+            AppendLog("=== Init EEPROM: read after wait ===\n" + readAfter.Output);
+            if (!readAfter.Ok)
+            {
+                MessageBox.Show(
+                    "AA AA записан, ждали 20 с, но чтение не удалось.\n" +
+                    "Проверьте питание и нажмите «Считать EEPROM» / повторите инициализацию.",
+                    "Инициализация", MessageBoxButton.OK, MessageBoxImage.Warning);
+                SetStatus("AA AA записан — проверка не удалась.");
+                return;
+            }
+
+            IntelHexFile afterHex;
+            try { afterHex = IntelHexFile.Load(afterPath); }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не разобрать HEX после ожидания:\n" + ex.Message,
+                    "Инициализация", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            var keepPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "M365BmsFlash",
+                DataMemory.SuggestInitFileName(afterHex));
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(keepPath)!);
+                File.Copy(afterPath, keepPath, overwrite: true);
+            }
+            catch
+            {
+                keepPath = afterPath;
+                afterPath = null; // не удалять в finally — это единственная копия
+            }
+
+            ShowEepromState(afterHex);
+
+            if (!DataMemory.LooksInitialized(afterHex))
+            {
+                PushEepromIntoEditor(afterHex);
+                SetStatus("UID не появился за 20 с — magic не закрываем.");
+                MessageBox.Show(
+                    "Прошло 20 с после AA AA, но UID @0x10E0 ещё пуст — 5A 5A не пишем.\n\n" +
+                    "Проверьте питание MCU (3.3V+GND), подождите ещё и снова «Инициализировать EEPROM».\n\n" +
+                    DataMemory.DescribeState(afterHex),
+                    "Инициализация",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            if (DataMemory.ReadMagic(afterHex) == DataMemory.MagicUid)
+            {
+                SetStatus("UID OK — закрытие EEPROM (5A 5A)…");
+                var closePath = DataMemory.WriteMinimalEepromHexToTemp(DataMemory.CloseUidMagic);
+                try
+                {
+                    var close = await _flash.WriteEepromAsync(closePath);
+                    AppendLog("=== Init EEPROM: close 5A 5A ===\n" + close.Output);
+                    if (!close.Ok)
+                    {
+                        MessageBox.Show(
+                            "UID есть, но не удалось записать 5A 5A (закрыть magic).\nСм. лог.",
+                            "Инициализация", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                    else
+                    {
+                        await Task.Delay(300);
+                        var closedRead = Path.Combine(Path.GetTempPath(), $"m365_ee_closed_{Guid.NewGuid():N}.hex");
+                        var rClose = await _flash.ReadEepromAsync(closedRead);
+                        AppendLog("=== Init EEPROM: read after close ===\n" + rClose.Output);
+                        if (rClose.Ok)
+                        {
+                            try
+                            {
+                                afterHex = IntelHexFile.Load(closedRead);
+                                try { afterHex.Save(keepPath); } catch { /* ignore */ }
+                            }
+                            catch
+                            {
+                                DataMemory.CloseUidMagic(afterHex);
+                            }
+                        }
+                        else
+                        {
+                            DataMemory.CloseUidMagic(afterHex);
+                        }
+                        TryDelete(closedRead);
+                    }
+                }
+                finally
+                {
+                    TryDelete(closePath);
+                }
+            }
+
+            ShowEepromState(afterHex);
+            PushEepromIntoEditor(afterHex);
+            SetStatus("EEPROM инициализирована и закрыта (5A 5A).");
+            MessageBox.Show(
+                "Готово: UID подтверждён после 20 с, magic закрыт (5A 5A).\n\n" +
+                $"ROP: {_ropSummary}\n" +
+                DataMemory.DescribeState(afterHex) + "\n\n" +
+                "Дальше SN (не 3GA…) и параметры — в M365BmsTool, затем открыть HEX в редакторе и «Записать EEPROM».",
+                "Инициализация",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        finally
+        {
+            if (writePath != null) TryDelete(writePath);
+            if (beforePath != null) TryDelete(beforePath);
+            if (afterPath != null) TryDelete(afterPath);
+        }
+    }
+
+    /// <summary>Кладёт EEPROM в редактор (склеивает с FLASH, если он уже есть).</summary>
+    private void PushEepromIntoEditor(IntelHexFile eeprom)
+    {
+        var ee = DataMemory.ToFullImage(eeprom);
+        if (_dump is not null && ProgramMemory.CountPresent(_dump) > 0)
+        {
+            _dump = ChipDump.MergeFlashAndEeprom(_dump, ee);
+            _dumpLayout = DumpLayout.FlashAndEeprom;
+        }
+        else
+        {
+            _dump = ee;
+            _dumpLayout = DumpLayout.EepromOnly;
+            _pageBase = DataMemory.Base;
+            GotoBox.Text = "1000";
+        }
+
+        RefreshHexGrid();
+        DumpInfo.Text = ChipDump.Describe(_dumpLayout, _dump);
+        MainTabs.SelectedIndex = 3;
+    }
+
+    private void ShowEepromState(IntelHexFile hex)
+    {
+        _fileToken = DataMemory.SnUidFileToken(hex);
+        var sn = DataMemory.SerialFileToken(hex);
+        var uid = DataMemory.UidFileToken(hex);
+        _snSummary = sn;
+        _uidSummary = uid;
+        EepromMagicText.Text = DataMemory.DescribeState(hex);
+        var need = !DataMemory.LooksInitialized(hex);
+        SetInitStatus(DataMemory.DescribeInitNeed(hex) + "\n" + DataMemory.DescribeState(hex), needInit: need);
+    }
+
+    private void SetInitStatus(string text, bool? needInit)
+    {
+        EepromInitStatusText.Text = text;
+        if (needInit == true)
+        {
+            EepromInitStatusBorder.Background = new SolidColorBrush(Color.FromRgb(0xFE, 0xF3, 0xC7));
+            EepromInitStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E));
+            _eepromSummary = "нужна инициализация";
+        }
+        else if (needInit == false)
+        {
+            EepromInitStatusBorder.Background = new SolidColorBrush(Color.FromRgb(0xD1, 0xFA, 0xE5));
+            EepromInitStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x06, 0x5F, 0x46));
+            _eepromSummary = "OK (UID есть)";
+        }
+        else
+        {
+            EepromInitStatusBorder.Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF4, 0xF6));
+            EepromInitStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x37, 0x41, 0x51));
+            _eepromSummary = "не проверено / ошибка";
+        }
+
+        // Короткая первая строка в сводке
+        var firstLine = text.Split('\n')[0].Trim();
+        if (!string.IsNullOrWhiteSpace(firstLine) && firstLine.Length < 120)
+            _eepromSummary = firstLine;
+        RefreshGlobalSummary();
+    }
+
+    private void OpenDrivers_Click(object sender, RoutedEventArgs e) =>
+        OpenFolder("Drivers", "Папка Drivers не найдена.");
+
+    private void OpenDocs_Click(object sender, RoutedEventArgs e) =>
+        OpenFolder("Docs", "Папка Docs не найдена.");
+
+    private static void OpenFolder(string name, string missingMessage)
+    {
+        var dir = Path.Combine(AppContext.BaseDirectory, name);
         if (!Directory.Exists(dir))
-            dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Drivers"));
+            dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", name));
         if (!Directory.Exists(dir))
         {
-            MessageBox.Show("Папка Drivers не найдена.", "Drivers", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(missingMessage, name, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
