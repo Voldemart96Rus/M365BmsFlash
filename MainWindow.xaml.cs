@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -537,6 +538,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        var needFlash = saveAs is DumpLayout.FlashOnly or DumpLayout.FlashAndEeprom;
+        var needEe = saveAs is DumpLayout.EepromOnly or DumpLayout.FlashAndEeprom;
+        if (!OfferApplyPendingEditsBeforeSave(needFlash, needEe))
+            return;
+
         var dlg = new SaveFileDialog
         {
             Filter = "Intel HEX (*.hex)|*.hex",
@@ -565,6 +571,99 @@ public partial class MainWindow : Window
         {
             MessageBox.Show(ex.Message, "Save", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    /// <summary>
+    /// Если в полях FLASH/EEPROM есть правки без «Применить» — предложить применить перед сохранением.
+    /// false = пользователь отменил сохранение.
+    /// </summary>
+    private bool OfferApplyPendingEditsBeforeSave(bool checkFlash, bool checkEeprom)
+    {
+        var flashPending = checkFlash && HasPendingFlashEdits();
+        var eePending = checkEeprom && HasPendingEepromEdits();
+        if (!flashPending && !eePending)
+            return true;
+
+        var parts = new List<string>();
+        if (flashPending) parts.Add("FLASH (таблица констант)");
+        if (eePending) parts.Add("EEPROM (поля справа)");
+        var what = string.Join(" и ", parts);
+
+        var ans = MessageBox.Show(
+            $"Есть несохранённые правки в {what}.\n\n" +
+            "Да — применить к буферу, затем сохранить\n" +
+            "Нет — сохранить без этих правок\n" +
+            "Отмена — не сохранять",
+            "Применить правки?",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Question);
+
+        if (ans == MessageBoxResult.Cancel)
+            return false;
+
+        if (ans == MessageBoxResult.No)
+            return true;
+
+        if (flashPending && !TryApplyFlashEdits(showSuccess: false))
+            return false;
+        if (eePending && !TryApplyEepromEdits(showSuccess: false))
+            return false;
+
+        return true;
+    }
+
+    private bool HasPendingFlashEdits()
+    {
+        if (_dump is null || _flashConstRows.Count == 0)
+            return false;
+
+        FlashConstGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+        FlashConstGrid.CommitEdit(DataGridEditingUnit.Row, true);
+
+        var applied = FirmwarePatch.ReadAll(_dump).ToDictionary(r => r.Id, r => r.Value);
+        foreach (var row in _flashConstRows)
+        {
+            if (!applied.TryGetValue(row.Id, out var v) || v != row.Value)
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool HasPendingEepromEdits()
+    {
+        if (_dump is null || !DataMemory.HasEepromPayload(_dump))
+            return false;
+
+        try
+        {
+            var snUi = (EditSerialBox.Text ?? "").Trim().ToUpperInvariant().PadRight(14, '0');
+            if (snUi.Length > 14) snUi = snUi[..14];
+            var snDump = DataMemory.ReadSerial(_dump).Trim().ToUpperInvariant().PadRight(14, '0');
+            if (snDump.Length > 14) snDump = snDump[..14];
+            if (snUi != snDump) return true;
+
+            if (ParseU16(EditDesignCapBox.Text, "Паспортная ёмкость") != DataMemory.DesignCapacityMah(_dump)) return true;
+            if (ParseU16(EditRealCapBox.Text, "Реальная ёмкость") != DataMemory.RealCapacityMah(_dump)) return true;
+            if (ParseU16(EditNominalBox.Text, "Номинал") != DataMemory.NominalVoltageMv(_dump)) return true;
+            if (ParseU16(EditCyclesBox.Text, "Циклы") != DataMemory.Cycles(_dump)) return true;
+            if (ParseU16(EditChargedBox.Text, "Зарядки") != DataMemory.Charged(_dump)) return true;
+            if (ParseU16(EditMaxVoltageBox.Text, "Макс. напряжение") != DataMemory.MaxVoltageCentivolts(_dump)) return true;
+            if (ParseU16(EditMaxDischargeBox.Text, "Макс. разряд") != DataMemory.MaxDischargeCentiAmps(_dump)) return true;
+            if (ParseU16(EditMaxChargeBox.Text, "Макс. заряд") != DataMemory.MaxChargeCentiAmps(_dump)) return true;
+
+            var (y, m, d) = DataMemory.ManufactureDate(_dump);
+            if (ParseInt(EditYearBox.Text, "Год") != y) return true;
+            if (ParseInt(EditMonthBox.Text, "Месяц") != m) return true;
+            if (ParseInt(EditDayBox.Text, "День") != d) return true;
+        }
+        catch
+        {
+            // Невалидное число в поле — считаем, что есть правки / нужно дать применить и показать ошибку.
+            return true;
+        }
+
+        return false;
     }
 
     private void GotoPage_Click(object sender, RoutedEventArgs e)
@@ -662,6 +761,7 @@ public partial class MainWindow : Window
         SaveEepromDumpButton.IsEnabled = hasEe;
         SaveFullDumpButton.IsEnabled = hasFlash && hasEe;
         RefreshTabBufferStatus(hasFlash, hasEe);
+        RefreshFieldEditors(hasFlash, hasEe);
 
         if (_dump is null)
         {
@@ -687,6 +787,253 @@ public partial class MainWindow : Window
                 DumpLayoutBorder.Background = new SolidColorBrush(Color.FromRgb(0xDB, 0xEA, 0xFE));
                 break;
         }
+    }
+
+    private List<FirmConstRow> _flashConstRows = [];
+
+    private void RefreshFieldEditors(bool hasFlash, bool hasEe)
+    {
+        FlashEditPanel.IsEnabled = hasFlash;
+        EepromEditPanel.IsEnabled = hasEe;
+
+        var profile = hasFlash && _dump is not null
+            ? FirmwarePatch.DetectProfile(_dump)
+            : "unknown";
+        RefreshModelPresetLabels(profile);
+
+        if (!hasFlash || _dump is null)
+        {
+            FlashPatchInfo.Text = "Нужен буфер с FLASH (пресет / «Считать FLASH» / FULL).";
+            _flashConstRows = [];
+            FlashConstGrid.ItemsSource = null;
+        }
+        else
+        {
+            _flashConstRows = FirmwarePatch.ReadAll(_dump).ToList();
+            FlashConstGrid.ItemsSource = _flashConstRows;
+            FirmwarePatch.TryReadCapacity(_dump, out _, out _, out var capSummary);
+            FirmwarePatch.TryReadChargeCurrent(_dump, out _, out _, out var curSummary);
+            FlashPatchInfo.Text = $"Профиль: {profile} · {_flashConstRows.Count} параметров · {capSummary} · {curSummary}";
+        }
+
+        if (!hasEe || _dump is null)
+        {
+            EepromEditInfo.Text = "Нужен буфер с EEPROM («Считать EEPROM» / FULL / HEX).";
+            EditSerialBox.Text = "";
+            EditTrailerText.Text = "хвост: —";
+            EditDesignCapBox.Text = "";
+            EditRealCapBox.Text = "";
+            EditNominalBox.Text = "";
+            EditCyclesBox.Text = "";
+            EditChargedBox.Text = "";
+            EditMaxVoltageBox.Text = "";
+            EditMaxDischargeBox.Text = "";
+            EditMaxChargeBox.Text = "";
+            EditYearBox.Text = "";
+            EditMonthBox.Text = "";
+            EditDayBox.Text = "";
+            return;
+        }
+
+        EepromEditInfo.Text = DataMemory.DescribeState(_dump);
+        EditSerialBox.Text = DataMemory.ReadSerial(_dump);
+        EditTrailerText.Text = "хвост: " + DataMemory.SerialTrailerHex(_dump);
+        EditDesignCapBox.Text = DataMemory.DesignCapacityMah(_dump).ToString(CultureInfo.InvariantCulture);
+        EditRealCapBox.Text = DataMemory.RealCapacityMah(_dump).ToString(CultureInfo.InvariantCulture);
+        EditNominalBox.Text = DataMemory.NominalVoltageMv(_dump).ToString(CultureInfo.InvariantCulture);
+        EditCyclesBox.Text = DataMemory.Cycles(_dump).ToString(CultureInfo.InvariantCulture);
+        EditChargedBox.Text = DataMemory.Charged(_dump).ToString(CultureInfo.InvariantCulture);
+        EditMaxVoltageBox.Text = DataMemory.MaxVoltageCentivolts(_dump).ToString(CultureInfo.InvariantCulture);
+        EditMaxDischargeBox.Text = DataMemory.MaxDischargeCentiAmps(_dump).ToString(CultureInfo.InvariantCulture);
+        EditMaxChargeBox.Text = DataMemory.MaxChargeCentiAmps(_dump).ToString(CultureInfo.InvariantCulture);
+        var (y, m, d) = DataMemory.ManufactureDate(_dump);
+        EditYearBox.Text = y.ToString(CultureInfo.InvariantCulture);
+        EditMonthBox.Text = m.ToString(CultureInfo.InvariantCulture);
+        EditDayBox.Text = d.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Подписи пресетов SN/ёмкости под модель (1.2.6 M365/PRO vs 1.2.8 Lite/1S/PRO2).</summary>
+    private void RefreshModelPresetLabels(string profile)
+    {
+        if (profile == "1.2.8")
+        {
+            PresetSerialM365Button.Content = "Lite/1S (3J…)";
+            PresetSerialProButton.Content = "PRO2 (3X…)";
+            PresetCap7800Button.Content = "7800 (Lite/1S)";
+            PresetCap12800Button.Content = "12800 (PRO2)";
+        }
+        else
+        {
+            PresetSerialM365Button.Content = "M365 (3J…)";
+            PresetSerialProButton.Content = "PRO (3X…)";
+            PresetCap7800Button.Content = "7800 (M365)";
+            PresetCap12800Button.Content = "12800 (PRO)";
+        }
+    }
+
+    private void ApplyFlashPatch_Click(object sender, RoutedEventArgs e) =>
+        TryApplyFlashEdits(showSuccess: true);
+
+    private bool TryApplyFlashEdits(bool showSuccess)
+    {
+        if (_dump is null || ProgramMemory.CountPresent(_dump) == 0)
+        {
+            MessageBox.Show("В буфере нет FLASH.", "FLASH", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        if (_flashConstRows.Count == 0)
+        {
+            MessageBox.Show("Нет распознанных констант FLASH.", "FLASH", MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+
+        FlashConstGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+        FlashConstGrid.CommitEdit(DataGridEditingUnit.Row, true);
+
+        try
+        {
+            if (!FirmwarePatch.TryApplyRows(_dump, _flashConstRows, out var msg))
+            {
+                MessageBox.Show(msg, "FLASH", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            }
+
+            RefreshHexGrid();
+            if (showSuccess)
+            {
+                DumpInfo.Text = ChipDump.Describe(_dumpLayout, _dump) + " · " + msg;
+                SetStatus(msg);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "FLASH", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+    }
+
+    private void ApplyEepromEdit_Click(object sender, RoutedEventArgs e) =>
+        TryApplyEepromEdits(showSuccess: true);
+
+    private bool TryApplyEepromEdits(bool showSuccess)
+    {
+        if (_dump is null || !DataMemory.HasEepromPayload(_dump))
+        {
+            MessageBox.Show("В буфере нет EEPROM.", "EEPROM", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        try
+        {
+            DataMemory.WriteSerial(_dump, EditSerialBox.Text);
+            DataMemory.WriteU16(_dump, DataMemory.OffDesignCapacity, ParseU16(EditDesignCapBox.Text, "Паспортная ёмкость"));
+            DataMemory.WriteU16(_dump, DataMemory.OffRealCapacity, ParseU16(EditRealCapBox.Text, "Реальная ёмкость"));
+            DataMemory.WriteU16(_dump, DataMemory.OffNominalVoltage, ParseU16(EditNominalBox.Text, "Номинал"));
+            DataMemory.WriteU16(_dump, DataMemory.OffCycles, ParseU16(EditCyclesBox.Text, "Циклы"));
+            DataMemory.WriteU16(_dump, DataMemory.OffCharged, ParseU16(EditChargedBox.Text, "Зарядки"));
+            DataMemory.WriteU16(_dump, DataMemory.OffMaxVoltage, ParseU16(EditMaxVoltageBox.Text, "Макс. напряжение"));
+            DataMemory.WriteU16(_dump, DataMemory.OffMaxDischarge, ParseU16(EditMaxDischargeBox.Text, "Макс. разряд"));
+            DataMemory.WriteU16(_dump, DataMemory.OffMaxCharge, ParseU16(EditMaxChargeBox.Text, "Макс. заряд"));
+            DataMemory.WriteManufactureDate(
+                _dump,
+                ParseInt(EditYearBox.Text, "Год"),
+                ParseInt(EditMonthBox.Text, "Месяц"),
+                ParseInt(EditDayBox.Text, "День"));
+
+            ShowEepromState(_dump);
+            RefreshHexGrid();
+            if (showSuccess)
+            {
+                DumpInfo.Text = ChipDump.Describe(_dumpLayout, _dump) + " · EEPROM поля обновлены";
+                SetStatus("EEPROM поля применены к буферу.");
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "EEPROM", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+    }
+
+    private void PresetSerialM365_Click(object sender, RoutedEventArgs e)
+    {
+        EnsureEditSerialLoaded();
+        var sn = (EditSerialBox.Text ?? string.Empty).PadRight(14, '0');
+        if (sn.Length >= 2)
+            sn = sn[0] + "J" + sn[2..];
+        EditSerialBox.Text = sn[..14];
+    }
+
+    private void PresetSerialPro_Click(object sender, RoutedEventArgs e)
+    {
+        EnsureEditSerialLoaded();
+        var sn = (EditSerialBox.Text ?? string.Empty).PadRight(14, '0');
+        if (sn.Length >= 2)
+            sn = sn[0] + "X" + sn[2..];
+        EditSerialBox.Text = sn[..14];
+    }
+
+    private void EnsureEditSerialLoaded()
+    {
+        if (!string.IsNullOrWhiteSpace(EditSerialBox.Text))
+            return;
+
+        var profile = _dump is not null && ProgramMemory.CountPresent(_dump) > 0
+            ? FirmwarePatch.DetectProfile(_dump)
+            : "unknown";
+        // Lite/1S и M365 — литера J; PRO/PRO2 — X. Заглушка с J.
+        EditSerialBox.Text = profile == "1.2.8" ? "3JAGJ181S00001" : "3JAGJ17AED2317";
+    }
+
+    private void PresetCap7800_Click(object sender, RoutedEventArgs e)
+    {
+        EditDesignCapBox.Text = "7800";
+        EditRealCapBox.Text = "7800";
+    }
+
+    private void PresetCap12800_Click(object sender, RoutedEventArgs e)
+    {
+        EditDesignCapBox.Text = "12800";
+        EditRealCapBox.Text = "12800";
+    }
+
+    private void SyncCapacity_Click(object sender, RoutedEventArgs e) =>
+        EditRealCapBox.Text = EditDesignCapBox.Text;
+
+    private void PresetNominal3650_Click(object sender, RoutedEventArgs e) =>
+        EditNominalBox.Text = "3650";
+
+    private void ResetCycles_Click(object sender, RoutedEventArgs e)
+    {
+        EditCyclesBox.Text = "0";
+        EditChargedBox.Text = "0";
+    }
+
+    private void TodayDate_Click(object sender, RoutedEventArgs e)
+    {
+        var today = DateTime.Today;
+        EditYearBox.Text = today.Year.ToString(CultureInfo.InvariantCulture);
+        EditMonthBox.Text = today.Month.ToString(CultureInfo.InvariantCulture);
+        EditDayBox.Text = today.Day.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static ushort ParseU16(string text, string field)
+    {
+        if (!ushort.TryParse((text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
+            throw new ArgumentException($"Поле «{field}»: нужно число 0…65535.");
+        return v;
+    }
+
+    private static int ParseInt(string text, string field)
+    {
+        if (!int.TryParse((text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
+            throw new ArgumentException($"Поле «{field}»: нужно целое число.");
+        return v;
     }
 
     private void RefreshTabBufferStatus(bool hasFlash, bool hasEe)

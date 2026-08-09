@@ -55,7 +55,7 @@
 
                         <Border Background="#FEF3C7" CornerRadius="8" Padding="12" Margin="0,0,0,10">
                             <TextBlock TextWrapping="Wrap" Foreground="#92400E"
-                                       Text="Слева направо (у RSE1): 3.3V · SWIM · GND · RST. Для прошивки — все 4 (RST обязателен: вход в SWIM через сброс). Если только питаете плату под UART (M365BmsLive) — лишь 3.3V и GND; RST/SWIM не цепляйте. Пока BMS «живая» (мигает LED), первый «Статус» может только сбросить MCU — приложение повторит вход в SWIM само. Снятие ROP стирает flash и EEPROM." />
+                                       Text="Слева направо (у RSE1): 3.3V · SWIM · GND · RST. Для прошивки — все 4 (RST обязателен: вход в SWIM через сброс). Если только питаете плату под UART (M365BmsLive) — лишь 3.3V и GND; RST/SWIM не цепляйте. Пока BMS «живая» (мигает LED), первый «Статус» может только сбросить MCU — приложение повторит вход в SWIM само. Снятие ROP (Read Out Protection — защита от чтения flash) стирает flash и EEPROM." />
                         </Border>
 
                         <Border Background="White" CornerRadius="8" Padding="10" Margin="0,0,0,10">
@@ -109,7 +109,7 @@
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 2 — Статус чипа" />
                                     <LineBreak />
-                                    <Run Text="Кнопка «Статус» сверху. Если «Закрыт (ROP ON)» — на «1. FLASH» «Открыть ROP» (сотрёт flash и EEPROM). Если «Открыт» — можно шить." />
+                                    <Run Text="Кнопка «Статус» сверху. Если «Закрыт (ROP ON — защита от чтения)» — на «1. FLASH» «Открыть ROP» (снять защиту; сотрёт flash и EEPROM). Если «Открыт» — можно шить." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 3 — Прошивка FLASH" />
                                     <LineBreak />
@@ -129,7 +129,7 @@
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Этап 7 — Защита (по желанию)" />
                                     <LineBreak />
-                                    <Run Text="Когда EEPROM готов — «Закрыть ROP» на «1. FLASH». После этого чтение flash без Unlock (со стиранием) невозможно." />
+                                    <Run Text="Когда EEPROM готов — «Закрыть ROP» (включить защиту от чтения) на «1. FLASH». После этого чтение flash без Unlock (со стиранием) невозможно." />
                                 </TextBlock>
                             </StackPanel>
                         </Border>
@@ -198,12 +198,14 @@
                                     <Button Content="Считать FLASH" Padding="14,8" Margin="0,0,8,6" Click="ReadFlash_Click" />
                                     <Button Content="Verify FLASH" Padding="14,8" Margin="0,0,8,6" Click="Verify_Click" />
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                        <Button Content="Открыть ROP (−u)" Padding="14,8" Margin="0,0,8,0" Click="Unlock_Click" />
-                                        <Button Content="Закрыть ROP" Padding="14,8" Click="CloseRop_Click" />
+                                        <Button Content="Открыть ROP (−u)" ToolTip="ROP = Read Out Protection (защита от чтения flash). Снятие стирает flash и EEPROM."
+                                                Padding="14,8" Margin="0,0,8,0" Click="Unlock_Click" />
+                                        <Button Content="Закрыть ROP" ToolTip="Включить ROP (Read Out Protection — защита от чтения flash)."
+                                                Padding="14,8" Click="CloseRop_Click" />
                                     </StackPanel>
                                 </WrapPanel>
                                 <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Foreground="#6B7280"
-                                           Text="Порядок: пресет/HEX в редактор → Прошить FLASH → «2. EEPROM» → при необходимости Закрыть ROP. FULL: Считать FLASH → Считать EEPROM → Сохранить FULL в редакторе." />
+                                           Text="Порядок: пресет/HEX в редактор → Прошить FLASH → «2. EEPROM» → при необходимости Закрыть ROP (защита от чтения). FULL: Считать FLASH → Считать EEPROM → Сохранить FULL в редакторе." />
                             </StackPanel>
                         </Border>
 
@@ -294,8 +296,175 @@
                             <TextBlock x:Name="DumpLayoutStatus" FontWeight="SemiBold" Foreground="#374151"
                                        Text="Формат буфера: — (нет данных)" />
                         </Border>
-                        <TextBlock x:Name="DumpInfo" Foreground="#6B7280" TextWrapping="Wrap"
-                                   Text="Единственное место загрузки HEX. Пресеты FLASH (вкладка 1) тоже открываются сюда. Прошить / записать EEPROM — из этого буфера." />
+                        <TextBlock x:Name="DumpInfo" Foreground="#6B7280" TextWrapping="Wrap" Margin="0,0,0,8"
+                                   Text="Единственное место загрузки HEX. FULL → FLASH+EEPROM поля; только FLASH → патч прошивки; только EEPROM → поля DATA MEMORY." />
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- FLASH patch -->
+                            <Border x:Name="FlashEditPanel" Grid.Column="0" Background="#EFF6FF" CornerRadius="8" Padding="12"
+                                    IsEnabled="False">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                        <TextBlock Text="FLASH — константы прошивки" FontWeight="SemiBold" FontSize="13"
+                                                   Foreground="#1E3A8A" Margin="0,0,0,4" />
+                                        <TextBlock x:Name="FlashPatchInfo" Text="Нужен буфер с FLASH."
+                                                   Foreground="#6B7280" TextWrapping="Wrap" FontSize="11" Margin="0,0,0,4" />
+                                        <TextBlock Text="Меняйте значение в таблице. Правка на свой риск (токи и пороги мВ)."
+                                                   Foreground="#9CA3AF" FontSize="11" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button DockPanel.Dock="Bottom" Content="Применить к FLASH" Padding="10,6" Margin="0,8,0,0"
+                                            HorizontalAlignment="Left" Click="ApplyFlashPatch_Click" />
+                                    <DataGrid x:Name="FlashConstGrid"
+                                              AutoGenerateColumns="False" CanUserAddRows="False"
+                                              HeadersVisibility="Column"
+                                              SelectionMode="Single" MinHeight="160" MaxHeight="320"
+                                              FontSize="11">
+                                        <DataGrid.RowStyle>
+                                            <Style TargetType="DataGridRow">
+                                                <Setter Property="Background" Value="White" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsModified}" Value="True">
+                                                        <Setter Property="Background" Value="#FDE68A" />
+                                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </DataGrid.RowStyle>
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Группа" Binding="{Binding Group}" Width="70" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="Параметр" Binding="{Binding Label}" Width="*" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="Сток" Binding="{Binding Stock}" Width="50" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="Значение" Binding="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="70"
+                                                                FontFamily="Consolas" />
+                                            <DataGridTextColumn Header="Ед." Binding="{Binding Unit}" Width="48" IsReadOnly="True" />
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- EEPROM fields -->
+                            <Border x:Name="EepromEditPanel" Grid.Column="2" Background="#FFFBEB" CornerRadius="8" Padding="12"
+                                    IsEnabled="False">
+                                <StackPanel>
+                                    <TextBlock Text="EEPROM — DATA MEMORY" FontWeight="SemiBold" FontSize="13"
+                                               Foreground="#92400E" Margin="0,0,0,4" />
+                                    <TextBlock x:Name="EepromEditInfo" Text="Нужен буфер с EEPROM."
+                                               Foreground="#6B7280" TextWrapping="Wrap" FontSize="11" Margin="0,0,0,8" />
+
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock DockPanel.Dock="Right" x:Name="EditTrailerText"
+                                                   VerticalAlignment="Center" Margin="8,0,0,0"
+                                                   Foreground="#6B7280" FontSize="11" Text="хвост: —" />
+                                        <TextBlock Text="Серийный номер" Foreground="#6B7280" FontSize="11"
+                                                   VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <TextBox x:Name="EditSerialBox" FontFamily="Consolas" Padding="6,4" MaxLength="14"
+                                             CharacterCasing="Upper" Margin="0,0,0,4" />
+                                    <WrapPanel x:Name="SerialPresetPanel" Margin="0,0,0,8">
+                                        <Button x:Name="PresetSerialM365Button" Content="M365 (3J…)" Padding="8,4" Margin="0,0,6,4"
+                                                Click="PresetSerialM365_Click" />
+                                        <Button x:Name="PresetSerialProButton" Content="PRO (3X…)" Padding="8,4" Margin="0,0,6,4"
+                                                Click="PresetSerialPro_Click" />
+                                    </WrapPanel>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Паспорт, мА·ч" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditDesignCapBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Реал., мА·ч" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditRealCapBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="Номинал, мВ" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditNominalBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <WrapPanel Margin="0,6,0,8">
+                                        <Button x:Name="PresetCap7800Button" Content="7800 (M365)" Padding="8,4" Margin="0,0,6,4"
+                                                Click="PresetCap7800_Click" />
+                                        <Button x:Name="PresetCap12800Button" Content="12800 (PRO)" Padding="8,4" Margin="0,0,6,4"
+                                                Click="PresetCap12800_Click" />
+                                        <Button Content="Паспорт = реальная" Padding="8,4" Margin="0,0,6,4"
+                                                Click="SyncCapacity_Click" />
+                                        <Button Content="Номинал 3650" Padding="8,4" Margin="0,0,6,4"
+                                                Click="PresetNominal3650_Click" />
+                                    </WrapPanel>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Циклы" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditCyclesBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Зарядки" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditChargedBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="Макс. V (сВ)" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditMaxVoltageBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <Button Content="Сбросить (0 / 0)" Padding="8,4" Margin="0,6,0,8"
+                                            HorizontalAlignment="Left" Click="ResetCycles_Click" />
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="6" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Макс. разр. (сА)" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditMaxDischargeBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Макс. зар. (сА)" Foreground="#6B7280" FontSize="11" />
+                                            <TextBox x:Name="EditMaxChargeBox" FontFamily="Consolas" Padding="6,4" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="Дата Г/М/Д" Foreground="#6B7280" FontSize="11" />
+                                            <DockPanel>
+                                                <TextBox x:Name="EditYearBox" Width="48" FontFamily="Consolas" Padding="4,4" Margin="0,0,4,0" />
+                                                <TextBox x:Name="EditMonthBox" Width="32" FontFamily="Consolas" Padding="4,4" Margin="0,0,4,0" />
+                                                <TextBox x:Name="EditDayBox" Width="32" FontFamily="Consolas" Padding="4,4" />
+                                            </DockPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="Лимиты: 42.00 В → 4200; 30.00 А → 3000. Хвост SN не менять."
+                                               Foreground="#9CA3AF" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button Content="Сегодня" Padding="8,4" Margin="0,0,6,4"
+                                                Click="TodayDate_Click" />
+                                        <Button Content="Применить к EEPROM" Padding="10,6" Margin="0,0,6,4"
+                                                FontWeight="SemiBold" Click="ApplyEepromEdit_Click" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
                     </StackPanel>
                     <DataGrid x:Name="HexGrid"
                               AutoGenerateColumns="False" CanUserAddRows="False"

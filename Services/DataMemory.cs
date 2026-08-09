@@ -221,4 +221,70 @@ public static class DataMemory
         hex.Save(path);
         return path;
     }
+
+    // --- редактируемые поля EEPROM (смещения от Base) ---
+    public const uint OffDesignCapacity = 0x30;
+    public const uint OffRealCapacity = 0x32;
+    public const uint OffNominalVoltage = 0x34;
+    public const uint OffCycles = 0x36;
+    public const uint OffCharged = 0x38;
+    public const uint OffMaxVoltage = 0x3A;
+    public const uint OffMaxDischarge = 0x3C;
+    public const uint OffMaxCharge = 0x3E;
+    public const uint OffDate = 0x40;
+    public const uint OffSerialTrailer = 0x2E;
+
+    public static string SerialTrailerHex(IntelHexFile hex) =>
+        $"{hex.Read(Base + OffSerialTrailer):X2} {hex.Read(Base + OffSerialTrailer + 1):X2}";
+
+    public static void WriteSerial(IntelHexFile hex, string serial)
+    {
+        var cleaned = (serial ?? string.Empty).Trim().ToUpperInvariant();
+        if (cleaned.Length > SerialLength)
+            throw new ArgumentException($"Серийник максимум {SerialLength} символов.");
+        if (cleaned.Any(c => c > 0x7F))
+            throw new ArgumentException("Серийник только ASCII.");
+
+        var buf = new byte[SerialLength];
+        Encoding.ASCII.GetBytes(cleaned, 0, cleaned.Length, buf, 0);
+        for (var i = cleaned.Length; i < SerialLength; i++)
+            buf[i] = (byte)'0';
+        hex.WriteBytes(SerialAddress, buf);
+    }
+
+    public static ushort ReadU16(IntelHexFile hex, uint offset) =>
+        hex.ReadUInt16Le(Base + offset);
+
+    public static void WriteU16(IntelHexFile hex, uint offset, ushort value) =>
+        hex.WriteUInt16Le(Base + offset, value);
+
+    public static ushort DesignCapacityMah(IntelHexFile hex) => ReadU16(hex, OffDesignCapacity);
+    public static ushort RealCapacityMah(IntelHexFile hex) => ReadU16(hex, OffRealCapacity);
+    public static ushort NominalVoltageMv(IntelHexFile hex) => ReadU16(hex, OffNominalVoltage);
+    public static ushort Cycles(IntelHexFile hex) => ReadU16(hex, OffCycles);
+    public static ushort Charged(IntelHexFile hex) => ReadU16(hex, OffCharged);
+    public static ushort MaxVoltageCentivolts(IntelHexFile hex) => ReadU16(hex, OffMaxVoltage);
+    public static ushort MaxDischargeCentiAmps(IntelHexFile hex) => ReadU16(hex, OffMaxDischarge);
+    public static ushort MaxChargeCentiAmps(IntelHexFile hex) => ReadU16(hex, OffMaxCharge);
+    public static ushort DateRaw(IntelHexFile hex) => ReadU16(hex, OffDate);
+
+    public static (int Year, int Month, int Day) ManufactureDate(IntelHexFile hex)
+    {
+        var d = DateRaw(hex);
+        var day = d & 0x1F;
+        var month = (d >> 5) & 0x0F;
+        var year = 2000 + ((d >> 9) & 0x7F);
+        return (year, month, day);
+    }
+
+    public static void WriteManufactureDate(IntelHexFile hex, int year, int month, int day)
+    {
+        if (year < 2000 || year > 2127)
+            throw new ArgumentException("Год даты: 2000…2127.");
+        if (month is < 1 or > 12)
+            throw new ArgumentException("Месяц: 1…12.");
+        if (day is < 1 or > 31)
+            throw new ArgumentException("День: 1…31.");
+        WriteU16(hex, OffDate, (ushort)(((year - 2000) << 9) | (month << 5) | day));
+    }
 }
