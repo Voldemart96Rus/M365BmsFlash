@@ -1,0 +1,5 @@
+DownG payload for E BMS 1.6.0
+FIRM.bin size: 14332 bytes (code image, same as ScooterHacking download)
+
+Pack with M365BmsTool → «Подготовить для DownG» or zip manually:
+  FIRM.bin + info.txt (md5 of FIRM.bin)

@@ -5,3 +5,4 @@ obj/
 *.suo
 *.userosscache
 *.sln.docstates
+Firmware/_sh_download/**/*.bin

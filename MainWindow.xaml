@@ -24,8 +24,8 @@
                     <ComboBoxItem Content="stlinkv3" />
                 </ComboBox>
                 <TextBlock Text="MCU" VerticalAlignment="Center" Margin="0,0,8,6" />
-                <TextBox x:Name="PartBox" Width="120" Margin="0,0,12,6" Text="stm8l151?6"
-                         FontFamily="Consolas" VerticalContentAlignment="Center" Padding="6,4" />
+                <ComboBox x:Name="PartBox" Width="280" Margin="0,0,12,6"
+                          ToolTip="Аргумент -p для stm8flash. Для BMS Xiaomi/Ninebot STM8 — stm8l151?6 (STM8L151K6)." />
                 <Button Content="Статус" Padding="14,6" Margin="0,0,8,6" Click="Status_Click" FontWeight="SemiBold" />
                 <TextBlock x:Name="StatusBadge" Text="—" VerticalAlignment="Center" Margin="0,0,12,6"
                            FontWeight="SemiBold" Foreground="#6B7280" />
@@ -41,7 +41,8 @@
                 <TextBlock x:Name="GlobalSnText" Text="SN: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
                 <TextBlock x:Name="GlobalUidText" Text="UID: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
                 <TextBlock x:Name="GlobalEepromText" Text="EEPROM: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
-                <TextBlock x:Name="GlobalFlashText" Text="Flash: —" Foreground="#1E3A8A" />
+                <TextBlock x:Name="GlobalFlashText" Text="Flash: —" Margin="0,0,0,2" Foreground="#1E3A8A" />
+                <TextBlock x:Name="GlobalBmsText" Text="BMS: —" Foreground="#1E3A8A" />
             </StackPanel>
         </Border>
 
@@ -52,6 +53,33 @@
                     <StackPanel>
                         <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Foreground="#374151"
                                    Text="Прошивка через ST-Link (SWIM). Все HEX открываются только в «3. Редактор». Ниже: подключение, файлы/FULL, этапы прошивки и AA AA." />
+
+                        <Border Background="White" CornerRadius="8" Padding="14" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Модель BMS" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,6" />
+                                <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Foreground="#6B7280"
+                                           Text="Выберите плату, с которой работаете. Версия по умолчанию — последняя. Тот же выбор используется на вкладке «1. FLASH» для пресетов." />
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Модель" FontSize="11" Foreground="#6B7280" Margin="0,0,0,2" />
+                                        <ComboBox x:Name="ConnBmsModelCombo" MinHeight="30"
+                                                  SelectionChanged="ConnBmsModelCombo_SelectionChanged" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Версия прошивки" FontSize="11" Foreground="#6B7280" Margin="0,0,0,2" />
+                                        <ComboBox x:Name="ConnBmsVersionCombo" MinHeight="30"
+                                                  SelectionChanged="ConnBmsVersionCombo_SelectionChanged" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock x:Name="ConnBmsHint" Foreground="#9CA3AF" FontSize="11" TextWrapping="Wrap"
+                                           Text="Выберите модель BMS." />
+                            </StackPanel>
+                        </Border>
 
                         <Border Background="#FEF3C7" CornerRadius="8" Padding="12" Margin="0,0,0,10">
                             <TextBlock TextWrapping="Wrap" Foreground="#92400E"
@@ -78,7 +106,7 @@
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Пресеты прошивки" />
                                     <LineBreak />
-                                    <Run Text="«1. FLASH» → пресет 1.2.6 / 1.2.8 / 1.1.5 — сразу открывается в редакторе (только FLASH). Потом «Прошить FLASH» / «Verify» берут буфер редактора." />
+                                    <Run Text="«1. FLASH» → модель и версия (Firmware/&lt;модель&gt;/&lt;версия&gt;/stlink.hex) — в редактор. Затем «Прошить FLASH» / «Verify» из буфера. DownG: файл downg/FIRM.bin в той же папке." />
                                     <LineBreak /><LineBreak />
                                     <Run FontWeight="SemiBold" Text="Считать с чипа" />
                                     <LineBreak />
@@ -138,7 +166,10 @@
                             <StackPanel>
                                 <TextBlock Text="Зачем писать AA AA @ 0x1000" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8" />
                                 <TextBlock TextWrapping="Wrap" Foreground="#374151" LineHeight="22">
-                                    <Run Text="Flash (PROGRAM MEMORY) и EEPROM (DATA MEMORY) — разные области. Пресеты 1.2.6/1.2.8 — только код FLASH. После Unlock EEPROM часто пустая: нет UID и нормального SN." />
+                                    <Run Text="Flash (PROGRAM MEMORY) и EEPROM (DATA MEMORY) — разные области. Пресеты M365-линейки и SH — в основном код FLASH. После Unlock EEPROM часто пустая: нет UID и нормального SN." />
+                                    <LineBreak /><LineBreak />
+                                    <Run FontWeight="SemiBold" Text="Поддержка FLASH: " />
+                                    <Run Text="Xiaomi M365/PRO/Lite/1S/Pro2/Mi3 — полный патч констант. Ninebot E/ESX/Max/T15 — ёмкости по мануалам + токи −2499/−6999. F2/G2/Max 1.7.x — не STM8." />
                                     <LineBreak /><LineBreak />
                                     <Run Text="AA AA @ 0x1000 — «магия» стока: после записи BMS собирает UID (~0x10E0). Без этого почти всегда ошибка 22." />
                                     <LineBreak /><LineBreak />
@@ -177,14 +208,34 @@
                             <StackPanel>
                                 <TextBlock Text="Пресеты FLASH → редактор" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8" />
                                 <TextBlock Margin="0,0,0,8" TextWrapping="Wrap" Foreground="#6B7280"
-                                           Text="Пресет сразу открывается во вкладке «3. Редактор». Свой HEX — тоже только там («Открыть HEX…»). Затем «Прошить FLASH» пишет буфер редактора." />
+                                           Text="Структура Firmware/&lt;модель&gt;/&lt;версия&gt;/: stlink.hex (ST-Link) и downg/FIRM.bin (DownG). Загрузка в редактор — stlink.hex; при наличии — fulldump." />
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Модель" FontSize="11" Foreground="#6B7280" Margin="0,0,0,2" />
+                                        <ComboBox x:Name="FwModelCombo" MinHeight="28"
+                                                  SelectionChanged="FwModelCombo_SelectionChanged" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Версия" FontSize="11" Foreground="#6B7280" Margin="0,0,0,2" />
+                                        <ComboBox x:Name="FwVersionCombo" MinHeight="28"
+                                                  SelectionChanged="FwVersionCombo_SelectionChanged" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock x:Name="FwPresetHint" Margin="0,0,0,8" TextWrapping="Wrap"
+                                           Foreground="#9CA3AF" FontSize="11"
+                                           Text="Выберите модель и версию." />
                                 <WrapPanel>
-                                    <Button Content="Пресет 1.2.6 (M365/PRO)" Padding="10,6" Margin="0,0,8,6"
-                                            Click="Preset126_Click" />
-                                    <Button Content="Пресет 1.2.8 (Lite/1S/PRO2)" Padding="10,6" Margin="0,0,8,6"
-                                            Click="Preset128_Click" />
-                                    <Button Content="Пресет 1.1.5" Padding="10,6" Margin="0,0,8,6"
-                                            Click="Preset115_Click" />
+                                    <Button Content="Загрузить ST-Link (HEX)" Padding="12,6" Margin="0,0,8,6"
+                                            FontWeight="SemiBold" Click="PresetFwStlink_Click" />
+                                    <Button Content="Загрузить FULL (если есть)" Padding="12,6" Margin="0,0,8,6"
+                                            Click="PresetFwFulldump_Click" />
+                                    <Button Content="Открыть папку версии" Padding="12,6" Margin="0,0,8,6"
+                                            Click="PresetFwOpenFolder_Click" />
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -316,10 +367,10 @@
                                         <TextBlock x:Name="FlashPatchInfo" Text="Нужен буфер с FLASH."
                                                    Foreground="#6B7280" TextWrapping="Wrap" FontSize="11" Margin="0,0,0,4" />
                                         <TextBlock Text="Меняйте значение в таблице. Правка на свой риск (токи и пороги мВ)."
-                                                   Foreground="#9CA3AF" FontSize="11" TextWrapping="Wrap" />
+                                                   Foreground="#9CA3AF" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                        <Button Content="Применить к FLASH" Padding="10,6"
+                                                HorizontalAlignment="Left" Click="ApplyFlashPatch_Click" />
                                     </StackPanel>
-                                    <Button DockPanel.Dock="Bottom" Content="Применить к FLASH" Padding="10,6" Margin="0,8,0,0"
-                                            HorizontalAlignment="Left" Click="ApplyFlashPatch_Click" />
                                     <DataGrid x:Name="FlashConstGrid"
                                               AutoGenerateColumns="False" CanUserAddRows="False"
                                               HeadersVisibility="Column"

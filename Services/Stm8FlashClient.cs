@@ -24,6 +24,15 @@ public sealed class Stm8FlashClient
     public const string DefaultPart = "stm8l151?6";
     public const string DefaultProgrammer = "stlinkv2";
 
+    /// <summary>Чипы для списка MCU (значение -p stm8flash).</summary>
+    public static IReadOnlyList<(string Part, string Label)> KnownParts { get; } =
+    [
+        ("stm8l151?6", "STM8L151K6 — BMS Xiaomi / Ninebot STM8"),
+        ("stm8l152?6", "STM8L152x6 (редко)"),
+        ("stm8l151?4", "STM8L151x4 (редко)"),
+        ("stm8l151?8", "STM8L151x8 (редко)"),
+    ];
+
     private readonly string _exePath;
     private readonly string _workDir;
 

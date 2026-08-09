@@ -21,22 +21,362 @@ public partial class MainWindow : Window
     private string _uidSummary = "—";
     private string _eepromSummary = "—";
     private string _flashSummary = "—";
+    private string _bmsSummary = "—";
+    private bool _fwComboSyncing;
 
     public MainWindow()
     {
         InitializeComponent();
         AppendLog($"Tools: {_flash.ToolsDirectory}\nTool exists: {_flash.ToolExists}");
+        PopulateMcuParts();
         RefreshGlobalSummary();
         RefreshDumpLayoutStatus();
+        PopulateFirmwareTree();
+    }
+
+    private void PopulateMcuParts()
+    {
+        PartBox.Items.Clear();
+        foreach (var (part, label) in Stm8FlashClient.KnownParts)
+        {
+            PartBox.Items.Add(new ComboBoxItem
+            {
+                Content = label,
+                Tag = part,
+                IsSelected = part == Stm8FlashClient.DefaultPart,
+            });
+        }
+
+        if (PartBox.SelectedIndex < 0 && PartBox.Items.Count > 0)
+            PartBox.SelectedIndex = 0;
+    }
+
+    private static readonly HashSet<string> FirmwareSkipDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "_sh_download", "SH", "bin", "obj",
+    };
+
+    private void PopulateFirmwareTree()
+    {
+        _fwComboSyncing = true;
+        try
+        {
+            ConnBmsModelCombo.Items.Clear();
+            FwModelCombo.Items.Clear();
+            ConnBmsVersionCombo.Items.Clear();
+            FwVersionCombo.Items.Clear();
+
+            var root = Stm8FlashClient.FindFirmwareDir();
+            if (!Directory.Exists(root))
+            {
+                ConnBmsHint.Text = "Папка Firmware не найдена.";
+                FwPresetHint.Text = ConnBmsHint.Text;
+                _bmsSummary = "—";
+                RefreshGlobalSummary();
+                return;
+            }
+
+            var preferred = new[] { "M365", "PRO", "Lite", "1S", "Pro2", "Mi3", "E", "ESX", "Max", "T15" };
+            var models = Directory.GetDirectories(root)
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrEmpty(n) && !FirmwareSkipDirs.Contains(n!))
+                .Where(n => Directory.GetDirectories(Path.Combine(root, n!)).Any(v =>
+                    File.Exists(Path.Combine(v, "stlink.hex"))))
+                .Cast<string>()
+                .OrderBy(n =>
+                {
+                    var i = Array.FindIndex(preferred, p => p.Equals(n, StringComparison.OrdinalIgnoreCase));
+                    return i < 0 ? 1000 : i;
+                })
+                .ThenBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var m in models)
+            {
+                ConnBmsModelCombo.Items.Add(m);
+                FwModelCombo.Items.Add(m);
+            }
+
+            if (ConnBmsModelCombo.Items.Count > 0)
+            {
+                ConnBmsModelCombo.SelectedIndex = 0;
+                FwModelCombo.SelectedIndex = 0;
+            }
+            else
+            {
+                ConnBmsHint.Text = "Нет пресетов. Запустите Firmware/_sh_download/reorganize_firmware.py";
+                FwPresetHint.Text = ConnBmsHint.Text;
+                _bmsSummary = "—";
+                RefreshGlobalSummary();
+                return;
+            }
+        }
+        finally
+        {
+            _fwComboSyncing = false;
+        }
+
+        // Заполняем версии и выбираем последнюю (вне sync-флага).
+        ReloadFirmwareVersions(preferLatest: true);
+    }
+
+    private void ConnBmsModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fwComboSyncing) return;
+        if (ConnBmsModelCombo.SelectedItem is not string model) return;
+
+        _fwComboSyncing = true;
+        try
+        {
+            FwModelCombo.SelectedItem = model;
+        }
+        finally
+        {
+            _fwComboSyncing = false;
+        }
+
+        ReloadFirmwareVersions(preferLatest: true);
+    }
+
+    private void FwModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fwComboSyncing) return;
+        if (FwModelCombo.SelectedItem is not string model) return;
+
+        _fwComboSyncing = true;
+        try
+        {
+            ConnBmsModelCombo.SelectedItem = model;
+        }
+        finally
+        {
+            _fwComboSyncing = false;
+        }
+
+        ReloadFirmwareVersions(preferLatest: true);
+    }
+
+    private void ConnBmsVersionCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fwComboSyncing) return;
+        if (ConnBmsVersionCombo.SelectedItem is not string version) return;
+
+        _fwComboSyncing = true;
+        try
+        {
+            FwVersionCombo.SelectedItem = version;
+        }
+        finally
+        {
+            _fwComboSyncing = false;
+        }
+
+        RefreshFwPresetHint();
+    }
+
+    private void FwVersionCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fwComboSyncing) return;
+        if (FwVersionCombo.SelectedItem is not string version) return;
+
+        _fwComboSyncing = true;
+        try
+        {
+            ConnBmsVersionCombo.SelectedItem = version;
+        }
+        finally
+        {
+            _fwComboSyncing = false;
+        }
+
+        RefreshFwPresetHint();
+    }
+
+    private void ReloadFirmwareVersions(bool preferLatest)
+    {
+        var model = ConnBmsModelCombo.SelectedItem as string ?? FwModelCombo.SelectedItem as string;
+        _fwComboSyncing = true;
+        try
+        {
+            ConnBmsVersionCombo.Items.Clear();
+            FwVersionCombo.Items.Clear();
+            if (model is null)
+            {
+                RefreshFwPresetHint();
+                return;
+            }
+
+            var modelDir = Path.Combine(Stm8FlashClient.FindFirmwareDir(), model);
+            if (!Directory.Exists(modelDir))
+            {
+                RefreshFwPresetHint();
+                return;
+            }
+
+            var versions = Directory.GetDirectories(modelDir)
+                .Where(v => File.Exists(Path.Combine(v, "stlink.hex")))
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrEmpty(n))
+                .Cast<string>()
+                .OrderByDescending(ParseFirmwareVersion)
+                .ThenByDescending(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var ver in versions)
+            {
+                ConnBmsVersionCombo.Items.Add(ver);
+                FwVersionCombo.Items.Add(ver);
+            }
+
+            if (versions.Count > 0)
+            {
+                var idx = preferLatest ? 0 : Math.Max(0, ConnBmsVersionCombo.SelectedIndex);
+                if (idx >= versions.Count) idx = 0;
+                ConnBmsVersionCombo.SelectedIndex = idx;
+                FwVersionCombo.SelectedIndex = idx;
+            }
+        }
+        finally
+        {
+            _fwComboSyncing = false;
+        }
+
+        RefreshFwPresetHint();
+    }
+
+    /// <summary>1.5.8 → (1,5,8); нечисловые хвосты в конец при равном префиксе.</summary>
+    private static Version ParseFirmwareVersion(string name)
+    {
+        var parts = name.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var nums = new int[4];
+        for (var i = 0; i < parts.Length && i < 4; i++)
+        {
+            var digits = new string(parts[i].TakeWhile(char.IsDigit).ToArray());
+            if (int.TryParse(digits, out var n))
+                nums[i] = n;
+        }
+
+        return new Version(nums[0], nums[1], nums[2], nums[3]);
+    }
+
+    private string? SelectedFirmwareVersionDir()
+    {
+        var model = ConnBmsModelCombo.SelectedItem as string ?? FwModelCombo.SelectedItem as string;
+        var version = ConnBmsVersionCombo.SelectedItem as string ?? FwVersionCombo.SelectedItem as string;
+        if (model is null || version is null) return null;
+        var dir = Path.Combine(Stm8FlashClient.FindFirmwareDir(), model, version);
+        return Directory.Exists(dir) ? dir : null;
+    }
+
+    private void RefreshFwPresetHint()
+    {
+        var model = ConnBmsModelCombo.SelectedItem as string ?? FwModelCombo.SelectedItem as string;
+        var version = ConnBmsVersionCombo.SelectedItem as string ?? FwVersionCombo.SelectedItem as string;
+        var dir = SelectedFirmwareVersionDir();
+        if (model is null || version is null || dir is null)
+        {
+            ConnBmsHint.Text = "Выберите модель BMS.";
+            FwPresetHint.Text = "Выберите модель и версию.";
+            _bmsSummary = "—";
+            RefreshGlobalSummary();
+            return;
+        }
+
+        var parts = new List<string>();
+        if (File.Exists(Path.Combine(dir, "stlink.hex")))
+            parts.Add("stlink.hex");
+        if (File.Exists(Path.Combine(dir, "stlink_fulldump.hex")))
+            parts.Add("stlink_fulldump.hex");
+        if (File.Exists(Path.Combine(dir, "downg", "FIRM.bin")))
+            parts.Add("downg/FIRM.bin");
+
+        var hint = $"{model} {version}\n{dir}\nФайлы: {string.Join(", ", parts)}";
+        ConnBmsHint.Text = $"{model} · BMS {version} — пресеты в Firmware/{model}/{version}/";
+        FwPresetHint.Text = hint;
+        _bmsSummary = $"{model} {version}";
+        RefreshGlobalSummary();
+    }
+
+    private void PresetFwStlink_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = SelectedFirmwareVersionDir();
+        if (dir is null)
+        {
+            MessageBox.Show("Выберите модель и версию.", "FLASH", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        LoadPresetAbsolute(Path.Combine(dir, "stlink.hex"));
+    }
+
+    private void PresetFwFulldump_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = SelectedFirmwareVersionDir();
+        if (dir is null)
+        {
+            MessageBox.Show("Выберите модель и версию.", "FLASH", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var path = Path.Combine(dir, "stlink_fulldump.hex");
+        if (!File.Exists(path))
+        {
+            MessageBox.Show("Для этой версии нет stlink_fulldump.hex.\nЗагрузите stlink.hex (только FLASH).",
+                "FLASH", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        LoadPresetAbsolute(path);
+    }
+
+    private void PresetFwOpenFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = SelectedFirmwareVersionDir();
+        if (dir is null || !Directory.Exists(dir))
+        {
+            MessageBox.Show("Выберите модель и версию.", "FLASH", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = dir,
+            UseShellExecute = true,
+        });
+    }
+
+    private void LoadPresetAbsolute(string path)
+    {
+        if (!File.Exists(path))
+        {
+            MessageBox.Show("Файл не найден:\n" + path, "FLASH", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            SetDump(IntelHexFile.Load(path), preferLayout: DumpLayout.FlashOnly);
+            DumpInfo.Text = $"Пресет: {path} — {ChipDump.Describe(_dumpLayout, _dump!)}";
+            MainTabs.SelectedIndex = 3;
+            SetStatus("Пресет загружен: " + Path.GetFileName(path));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "FLASH", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void ApplyClientSettings()
     {
         if (ProgrammerBox.SelectedItem is ComboBoxItem item)
             _flash.Programmer = item.Content?.ToString() ?? Stm8FlashClient.DefaultProgrammer;
-        var part = PartBox.Text.Trim();
-        if (!string.IsNullOrWhiteSpace(part))
-            _flash.Part = part;
+
+        var part = Stm8FlashClient.DefaultPart;
+        if (PartBox.SelectedItem is ComboBoxItem partItem && partItem.Tag is string tagged && !string.IsNullOrWhiteSpace(tagged))
+            part = tagged.Trim();
+        else if (PartBox.SelectedItem is ComboBoxItem legacy && legacy.Content is string text && text.StartsWith("stm8", StringComparison.OrdinalIgnoreCase))
+            part = text.Trim();
+        _flash.Part = part;
     }
 
     private async void Status_Click(object sender, RoutedEventArgs e)
@@ -88,37 +428,7 @@ public partial class MainWindow : Window
         GlobalUidText.Text = "UID: " + _uidSummary;
         GlobalEepromText.Text = "EEPROM: " + _eepromSummary;
         GlobalFlashText.Text = "Flash: " + _flashSummary;
-    }
-
-    private void Preset126_Click(object sender, RoutedEventArgs e) =>
-        LoadPresetIntoEditor("bms1.2.6_fulldump.hex");
-
-    private void Preset128_Click(object sender, RoutedEventArgs e) =>
-        LoadPresetIntoEditor("bms1.2.8_fulldump.hex");
-
-    private void Preset115_Click(object sender, RoutedEventArgs e) =>
-        LoadPresetIntoEditor("bms_program_memory_v1.1.5.hex");
-
-    private void LoadPresetIntoEditor(string fileName)
-    {
-        var path = Path.Combine(Stm8FlashClient.FindFirmwareDir(), fileName);
-        if (!File.Exists(path))
-        {
-            MessageBox.Show("Пресет не найден:\n" + path, "FLASH", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
-        try
-        {
-            SetDump(IntelHexFile.Load(path), preferLayout: DumpLayout.FlashOnly);
-            DumpInfo.Text = $"Пресет: {fileName} — {ChipDump.Describe(_dumpLayout, _dump!)}";
-            MainTabs.SelectedIndex = 3;
-            SetStatus("Пресет загружен в редактор: " + fileName);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(ex.Message, "FLASH", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
+        GlobalBmsText.Text = "BMS: " + _bmsSummary;
     }
 
     private string? MaterializeEditorFlashTemp()
@@ -852,10 +1162,10 @@ public partial class MainWindow : Window
         EditDayBox.Text = d.ToString(CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Подписи пресетов SN/ёмкости под модель (1.2.6 M365/PRO vs 1.2.8 Lite/1S/PRO2).</summary>
+    /// <summary>Подписи пресетов SN/ёмкости под модель (1.2.6 M365/PRO vs Lite/1S/PRO2).</summary>
     private void RefreshModelPresetLabels(string profile)
     {
-        if (profile == "1.2.8")
+        if (FirmwarePatch.IsPro2Family(profile))
         {
             PresetSerialM365Button.Content = "Lite/1S (3J…)";
             PresetSerialProButton.Content = "PRO2 (3X…)";
@@ -987,7 +1297,7 @@ public partial class MainWindow : Window
             ? FirmwarePatch.DetectProfile(_dump)
             : "unknown";
         // Lite/1S и M365 — литера J; PRO/PRO2 — X. Заглушка с J.
-        EditSerialBox.Text = profile == "1.2.8" ? "3JAGJ181S00001" : "3JAGJ17AED2317";
+        EditSerialBox.Text = FirmwarePatch.IsPro2Family(profile) ? "3JAGJ181S00001" : "3JAGJ17AED2317";
     }
 
     private void PresetCap7800_Click(object sender, RoutedEventArgs e)
